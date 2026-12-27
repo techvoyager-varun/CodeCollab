@@ -8,7 +8,7 @@ export const panels = [
 ];
 
 export default function Toolbar({ onRun, onSave, onFiles, onTerminal, panel, onPanel, active, executionEnabled, showFiles, unread }) {
-  return <nav className="tools" aria-label="Workspace tools">
+  return <nav className={executionEnabled ? "tools with-runner" : "tools"} aria-label="Workspace tools">
     <button onClick={onFiles} aria-pressed={showFiles} title="Toggle files (Ctrl+B)"><PanelLeft />Files</button>
     <button onClick={onSave} disabled={!active || active.deleted || active.conflict || active.pending !== undefined}
       title="Save (Ctrl+S)"><Save />Save</button>
@@ -16,12 +16,12 @@ export default function Toolbar({ onRun, onSave, onFiles, onTerminal, panel, onP
       <button onClick={onRun} disabled={!active}><Play />Run</button>
       <button onClick={onTerminal}><Terminal />Terminal</button>
     </>}
-    <div className="flex-1" />
+    <div className="tools-spacer flex-1" />
     {panels.map(([id, label, Icon]) => (
       <button key={id} onClick={() => onPanel(id)} aria-pressed={panel === id}>
         <Icon />{label}{id === 'chat' && unread > 0 && <span className="text-brand-accent">({unread})</span>}
       </button>
     ))}
-    <button onClick={() => onPanel(panel ? null : 'chat')} title="Toggle side panel"><PanelRight /></button>
+    <button className="side-toggle" onClick={() => onPanel(panel ? null : 'chat')} title="Toggle side panel"><PanelRight /></button>
   </nav>;
 }

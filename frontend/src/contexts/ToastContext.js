@@ -30,12 +30,11 @@ export function ToastProvider({ children }) {
   return (
     <ToastContext.Provider value={toast}>
       {children}
-      {}
       <div aria-live="polite" className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
         {toasts.map(t => (
           <div
             key={t.id}
-            className={`pointer-events-auto px-4 py-3 border text-sm font-medium
+            className={`max-w-[85vw] break-words px-4 py-3 border text-sm font-medium
               ${t.exiting ? 'toast-exit' : 'toast-enter'}
               ${t.type === 'success' ? 'bg-brand-accentMuted border-brand-success text-brand-success' : ''}
               ${t.type === 'error' ? 'bg-brand-accentMuted border-brand-error text-brand-error' : ''}

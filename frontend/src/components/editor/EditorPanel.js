@@ -1,15 +1,34 @@
 'use client';
-import { useEffect, useState } from 'react';
-import Editor, { loader, DiffEditor } from '@monaco-editor/react';
+import { useEffect, useRef, useState } from 'react';
+import Editor, { loader, useMonaco } from '@monaco-editor/react';
 import { useTheme } from '@/contexts/ThemeContext';
 
 loader.config({ paths: { vs: '/monaco/vs' } });
 
 export function Comparison({ language, original, modified }) {
   const { theme } = useTheme();
-  return <DiffEditor height="100%" language={language} theme={theme === 'dark' ? 'vs-dark' : 'vs'}
-    original={original} modified={modified}
-    options={{ readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false } }} />;
+  const monaco = useMonaco();
+  const host = useRef(null);
+  useEffect(() => {
+    if (!monaco) return;
+    const before = monaco.editor.createModel(original, language);
+    const after = monaco.editor.createModel(modified, language);
+    const diff = monaco.editor.createDiffEditor(host.current, {
+      theme: theme === 'dark' ? 'vs-dark' : 'vs', readOnly: true, renderSideBySide: false,
+      automaticLayout: true, minimap: { enabled: false },
+    });
+    const view = diff.createViewModel({ original: before, modified: after });
+    diff.setModel(view);
+    // Cancel pending worker requests before releasing the two text models.
+    return () => {
+      diff.setModel(null);
+      view.dispose();
+      diff.dispose();
+      before.dispose();
+      after.dispose();
+    };
+  }, [monaco, original, modified, language, theme]);
+  return <div ref={host} className="h-full w-full" />;
 }
 
 export default function EditorPanel({ file, onChange, socket, remoteCursors, comments, onAddCommentClick,

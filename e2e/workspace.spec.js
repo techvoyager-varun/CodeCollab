@@ -103,6 +103,7 @@ test('invited collaborators edit live, chat, persist a save and lose access on r
   await second.reload();
   await expect(editor(second)).toContainText('createCounter', { timeout: 30000 });
   await expect(second.getByText(message, { exact: true })).toHaveCount(1);
+  await expect(first.getByText(guest.user.username + ' joined')).toHaveCount(0);
   await first.screenshot({ path: testInfo.outputPath('workspace-desktop.png'), animations: 'disabled' });
   await second.setViewportSize({ width: 390, height: 844 });
   await second.reload();
@@ -110,6 +111,7 @@ test('invited collaborators edit live, chat, persist a save and lose access on r
   await expect(second.getByText('Connected', { exact: true })).toBeVisible();
   await expect(editor(second)).toBeVisible();
   await expect.poll(() => second.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await expect.poll(() => second.getByRole('navigation', { name: 'Workspace tools' }).evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
   await second.screenshot({ path: testInfo.outputPath('workspace-mobile.png'), animations: 'disabled' });
 
   await owner.remove('/projects/' + project.id + '/members/' + guest.user.id);
@@ -232,6 +234,8 @@ test('quick open, draft recovery, Markdown, search, reviews and snapshot compari
   const file = await createFile(owner, project, 'notes.md', '# Notes');
   await createFile(owner, project, 'main.js', 'const total = 0;');
   const page = await open(owner);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
   await page.keyboard.press('ControlOrMeta+k');
   const find = page.getByRole('combobox', { name: 'Find files and commands' });
   await find.fill('notes');
@@ -270,11 +274,12 @@ test('quick open, draft recovery, Markdown, search, reviews and snapshot compari
   await page.getByRole('spinbutton').fill('1');
   await page.getByPlaceholder('Leave feedback…').fill('Check initial value');
   await button(page, 'Save comment').click();
-  await expect(page.getByText('Check initial value')).toBeVisible();
+  await expect(page.getByRole('paragraph').filter({ hasText: 'Check initial value' })).toBeVisible();
   await button(page, 'Resolve').click();
-  await expect(page.getByText('Check initial value')).toHaveCount(0);
+  await expect(page.getByRole('paragraph').filter({ hasText: 'Check initial value' })).toHaveCount(0);
   await button(page, 'Settings').click();
   await page.getByLabel('Auto save', { exact: true }).check();
   await replaceText(page, 'const total = 1;');
   await expect(page.getByLabel('Unsaved')).toHaveCount(0);
+  expect(errors).toEqual([]);
 });
