@@ -21,7 +21,7 @@ export async function createAccount(request, name) {
   }
 
   return {
-    user,
+    user, token,
     get: (path, status) => call('GET', path, undefined, status),
     post: (path, data, status) => call('POST', path, data, status),
     remove: path => call('DELETE', path),

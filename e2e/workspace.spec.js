@@ -1,4 +1,5 @@
 import { test as base, expect } from '@playwright/test';
+import { io } from 'socket.io-client';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -31,6 +32,26 @@ const test = base.extend({
 
 test.skip(!process.env.TEST_DATABASE_URL, 'Requires the API and an isolated TEST_DATABASE_URL.');
 test.describe.configure({ timeout: 120000 });
+
+test('Next proxy preserves both Engine.IO transports without redirects', async ({ request, baseURL }) => {
+  const { token } = await createAccount(request, 'Transport');
+  for (const transport of ['polling', 'websocket']) {
+    const socket = io(baseURL, {
+      transports: [transport], auth: { token }, extraHeaders: { Origin: baseURL },
+      forceNew: true, reconnection: false, timeout: 10000, autoConnect: false,
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        socket.once('connect', resolve);
+        socket.once('connect_error', reject);
+        socket.connect();
+      });
+      expect(socket.io.engine.transport.name).toBe(transport);
+    } finally {
+      socket.disconnect();
+    }
+  }
+});
 
 const button = (page, name) => page.getByRole('button', { name, exact: true });
 const entry = (page, name) => page.locator('.tree-row').getByTitle(name, { exact: true });

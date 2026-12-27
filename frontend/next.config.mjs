@@ -2,6 +2,8 @@
 const nextConfig = {
   // The floating development badge otherwise covers the voice controls.
   devIndicators: false,
+  // Engine.IO needs the final slash on both the polling and upgrade requests.
+  skipTrailingSlashRedirect: true,
   output: 'standalone',
   turbopack: {
     root: process.cwd()
@@ -14,8 +16,8 @@ const nextConfig = {
         destination: `${backendUrl}/api/:path*`
       },
       {
-        source: '/socket.io/:path*',
-        destination: `${backendUrl}/socket.io/:path*`
+        source: '/socket.io/',
+        destination: `${backendUrl}/socket.io/`
       }
     ];
   }

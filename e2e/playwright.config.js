@@ -29,7 +29,7 @@ export default defineConfig({
     {
       command: 'npm --prefix ../frontend run dev -- --hostname 127.0.0.1 --port 3210',
       url: baseURL,
-      env: { NEXT_PUBLIC_API_URL: apiURL, NEXT_PUBLIC_SOCKET_URL: apiURL },
+      env: { API_PROXY_URL: apiURL, NEXT_PUBLIC_API_URL: '', NEXT_PUBLIC_SOCKET_URL: '' },
       timeout: 120000, reuseExistingServer: !process.env.CI,
     },
   ],
