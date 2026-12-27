@@ -1,62 +1,45 @@
-import { describe, it, expect } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { backend, useRoute } from './api';
 
+const { chunkText } = backend('./services/rag');
+const { PROMPTS } = backend('./services/gemini');
+const Project = backend('./models/Project');
 
-function chunkText(text, chunkSize = 500, overlap = 50) {
-  const chunks = [];
-  const lines = text.split('\n');
-  let currentChunk = [];
-  let currentLength = 0;
+describe('Project AI context', () => {
+  const { account, request } = useRoute('ai');
 
-  for (const line of lines) {
-    currentChunk.push(line);
-    currentLength += line.length + 1;
-    if (currentLength >= chunkSize) {
-      chunks.push(currentChunk.join('\n'));
-      const overlapLines = Math.max(2, Math.floor(overlap / 20));
-      currentChunk = currentChunk.slice(-overlapLines);
-      currentLength = currentChunk.join('\n').length;
-    }
-  }
-  if (currentChunk.length > 0) chunks.push(currentChunk.join('\n'));
-  return chunks;
-}
-
-describe('AI / RAG', () => {
-  it('should chunk text into segments', () => {
-    const text = Array(50).fill('const x = 1; // some code here that is long enough').join('\n');
-    const chunks = chunkText(text, 200, 30);
+  it('keeps a short code block intact and preserves context across longer chunks', () => {
+    const first = 'const answer = 42;';
+    expect(chunkText(first)).toEqual([first]);
+    const lines = Array.from({ length: 50 }, (_, i) => 'console.log(' + i + ');');
+    const chunks = chunkText(lines.join('\n'), 200, 50);
     expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks[1].split('\n').slice(0, 2)).toEqual(chunks[0].split('\n').slice(-2));
+    expect(chunks.at(-1)).toContain(lines.at(-1));
   });
 
-  it('should handle empty text', () => {
-    const chunks = chunkText('');
-    expect(chunks.length).toBe(1);
-    expect(chunks[0]).toBe('');
-  });
-
-  it('should handle short text (single chunk)', () => {
-    const chunks = chunkText('hello world');
-    expect(chunks.length).toBe(1);
-    expect(chunks[0]).toBe('hello world');
-  });
-
-  it('should maintain overlap between chunks', () => {
-    const lines = Array(100).fill('x'.repeat(20));
-    const text = lines.join('\n');
-    const chunks = chunkText(text, 200, 50);
-    
-    if (chunks.length >= 2) {
-      const lastLinesOfFirst = chunks[0].split('\n').slice(-2);
-      const firstLinesOfSecond = chunks[1].split('\n').slice(0, 2);
-      expect(lastLinesOfFirst[0]).toBe(firstLinesOfSecond[0]);
-    }
-  });
-
-  it('should build valid RAG prompt', () => {
+  it('includes source context and the user question in the real prompt', () => {
     const question = 'Why is login failing?';
     const context = '// File: auth.js\nconst login = () => {}';
-    const prompt = `Answer using this code:\n${context}\n\nQuestion: ${question}`;
+    const prompt = PROMPTS.ragQuery(question, context);
     expect(prompt).toContain(question);
-    expect(prompt).toContain('auth.js');
+    expect(prompt).toContain(context);
+  });
+
+  it('requires membership before using project context', async () => {
+    const projectId = randomUUID();
+    vi.spyOn(Project, 'isMember').mockResolvedValue(false);
+    const { status } = await request('POST', '/ask', { projectId, question: 'Explain login' });
+    expect(status).toBe(403);
+    expect(Project.isMember).toHaveBeenCalledWith(projectId, account.id);
+  });
+
+  it('validates request data and reports unconfigured AI without calling the provider', async () => {
+    expect((await request('POST', '/ask', { question: ' ' })).status).toBe(400);
+    expect((await request('POST', '/explain', { code: 1 })).status).toBe(400);
+    const { status, body } = await request('POST', '/debug', { code: 'hello()' });
+    expect(status).toBe(503);
+    expect(body.error).toContain('GEMINI_API_KEY');
   });
 });

@@ -1,52 +1,55 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { backend, useRoute } from './api';
 
+const bcrypt = backend('bcryptjs');
+const jwt = backend('jsonwebtoken');
+const User = backend('./models/User');
+const { verifyAccessToken } = backend('./middleware/auth');
 
-vi.mock('../backend/config/database', () => ({
-  pool: {
-    query: vi.fn(),
-    connect: vi.fn(() => ({
-      query: vi.fn(),
-      release: vi.fn(),
-    })),
-  },
-  connectDB: vi.fn(),
-  initTables: vi.fn(),
-}));
+describe('Account routes', () => {
+  const { account, request } = useRoute('auth');
+  const credentials = { email: 'alice@example.com', password: 'test-password' };
 
-describe('Auth', () => {
-  it('should require email and password for login', async () => {
-    
-    expect(true).toBe(true);
+  it.each([
+    ['/login', { email: credentials.email }],
+    ['/login', { ...credentials, email: 'bad' }],
+    ['/register', credentials],
+    ['/register', { ...credentials, username: 'bad name' }],
+    ['/register', { ...credentials, username: 'alice', password: 'tiny' }],
+  ])('validates %s before accessing accounts', async (path, data) => {
+    const lookup = vi.spyOn(User, 'findByEmail').mockResolvedValue(undefined);
+    const { status, body } = await request('POST', path, data, null);
+    expect(status).toBe(400);
+    expect(body.error).toBeTruthy();
+    expect(lookup).not.toHaveBeenCalled();
   });
 
-  it('should require username, email, and password for registration', async () => {
-    expect(true).toBe(true);
+  it('returns a conflict when an email is already registered', async () => {
+    vi.spyOn(User, 'findByEmail').mockResolvedValue(account);
+    const { status } = await request('POST', '/register', { ...credentials, username: 'alice' }, null);
+    expect(status).toBe(409);
   });
 
-  it('should reject short passwords', async () => {
-    const password = '123';
-    expect(password.length).toBeLessThan(6);
+  it('compares the password and returns only the public profile and a valid signed session', async () => {
+    const password = await bcrypt.hash(credentials.password, 4);
+    vi.spyOn(User, 'findByEmail').mockResolvedValue({ ...account, email: credentials.email, password });
+    const invalid = await request('POST', '/login', { ...credentials, password: 'incorrect' }, null);
+    expect(invalid.status).toBe(401);
+    const { status, body } = await request('POST', '/login', credentials, null);
+    expect(status).toBe(200);
+    expect(body.user).not.toHaveProperty('password');
+    expect(verifyAccessToken(body.token)).toMatchObject(account);
   });
 
-  it('should generate valid JWT token', async () => {
-    const jwt = require('jsonwebtoken');
-    const token = jwt.sign({ id: 'test', username: 'test', role: 'developer' }, 'secret', { expiresIn: '7d' });
-    const decoded = jwt.verify(token, 'secret');
-    expect(decoded.id).toBe('test');
-    expect(decoded.username).toBe('test');
-  });
-
-  it('should reject invalid JWT token', async () => {
-    const jwt = require('jsonwebtoken');
-    expect(() => jwt.verify('invalid.token.here', 'secret')).toThrow();
-  });
-
-  it('should hash password with bcrypt', async () => {
-    const bcrypt = require('bcryptjs');
-    const password = 'testpassword';
-    const hash = await bcrypt.hash(password, 12);
-    expect(hash).not.toBe(password);
-    const isValid = await bcrypt.compare(password, hash);
-    expect(isValid).toBe(true);
+  it('rejects missing, invalid, expired, and invitation tokens before looking up profiles', async () => {
+    const profile = vi.spyOn(User, 'findById').mockResolvedValue(account);
+    const expired = jwt.sign(account, process.env.JWT_SECRET, { expiresIn: -1 });
+    const invite = jwt.sign(account, process.env.JWT_SECRET, { expiresIn: '1h', audience: 'codecollab-room-invite' });
+    for (const token of [null, 'invalid', expired, invite]) {
+      expect((await request('GET', '/me', undefined, token)).status).toBe(401);
+    }
+    expect(profile).not.toHaveBeenCalled();
+    expect((await request('GET', '/me')).body.user).toEqual(account);
+    expect(profile).toHaveBeenCalledWith(account.id);
   });
 });
