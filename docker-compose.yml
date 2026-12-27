@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   nginx:
     image: nginx:alpine
@@ -18,9 +16,6 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
-    environment:
-      - NEXT_PUBLIC_API_URL=http://localhost/api
-      - NEXT_PUBLIC_SOCKET_URL=http://localhost
     depends_on:
       - backend
     networks:
@@ -33,12 +28,13 @@ services:
       dockerfile: Dockerfile
     environment:
       - PORT=5000
-      - DATABASE_URL=postgresql://codecollab:codecollab_secret@postgres:5432/codecollab
+      - TRUST_PROXY_HOPS=1
+      - DATABASE_URL=postgresql://codecollab:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/codecollab
       - REDIS_URL=redis://redis:6379
-      - JWT_SECRET=codecollab_jwt_secret_change_in_production
-      - GEMINI_API_KEY=${GEMINI_API_KEY}
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET in .env}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - NODE_ENV=production
-      - FRONTEND_URL=http://localhost
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost}
     depends_on:
       postgres:
         condition: service_healthy
@@ -52,7 +48,7 @@ services:
     image: pgvector/pgvector:pg16
     environment:
       - POSTGRES_USER=codecollab
-      - POSTGRES_PASSWORD=codecollab_secret
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
       - POSTGRES_DB=codecollab
     volumes:
       - postgres_data:/var/lib/postgresql/data
