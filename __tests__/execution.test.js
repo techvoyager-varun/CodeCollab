@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { canExecute, executeCode, executionError, workspacePath } = require('../backend/services/executor');
+const { canExecute, executeCode, executionError, startExecution, workspacePath } = require('../backend/services/executor');
 
 afterEach(() => vi.unstubAllEnvs());
 
@@ -37,5 +37,21 @@ describe('local execution', () => {
     vi.stubEnv('ENABLE_LOCAL_EXECUTION', 'true');
     const result = await executeCode('javascript', 'process.stdin.pipe(process.stdout); process.exitCode = 2;', 'hello ☀');
     expect(result).toMatchObject({ stdout: 'hello ☀', stderr: '', exitCode: 2 });
+  }, 15000);
+
+  it('supports interactive input followed by EOF without timing out', async () => {
+    vi.stubEnv('ENABLE_LOCAL_EXECUTION', 'true');
+    let stdout = '';
+    const exit = await new Promise(resolve => {
+      const job = startExecution('javascript', 'process.stdin.pipe(process.stdout)', event => {
+        if (event.type === 'stdout') stdout += event.data;
+        if (event.type === 'exit') resolve(event);
+      });
+      job.input('line one');
+      job.end();
+      job.input('ignored');
+    });
+    expect(exit.exitCode).toBe(0);
+    expect(stdout).toBe('line one\n');
   }, 15000);
 });

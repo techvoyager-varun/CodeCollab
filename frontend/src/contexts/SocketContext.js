@@ -1,54 +1,35 @@
 'use client';
 import { createContext, useContext, useEffect, useState } from 'react';
 import { io } from 'socket.io-client';
+import { useAuth } from './AuthContext';
 
 const SocketContext = createContext();
 
 export function SocketProvider({ children }) {
-  const [socket, setSocket] = useState(null);
-  const [connected, setConnected] = useState(false);
+  const { token } = useAuth();
+  const [connection, setConnection] = useState(null);
 
   useEffect(() => {
-    const token = localStorage.getItem('codecollab-token');
-    const socketUrl = process.env.NEXT_PUBLIC_SOCKET_URL || 'http://localhost:5000';
-    const newSocket = io(socketUrl, {
-      autoConnect: true,
-      reconnection: true,
-      reconnectionAttempts: 10,
-      reconnectionDelay: 1000,
-      auth: { token }
+    if (!token) return;
+    const socket = io(process.env.NEXT_PUBLIC_SOCKET_URL || window.location.origin, {
+      auth: { token }, autoConnect: false,
     });
-
-    newSocket.on('connect', () => {
-      setConnected(true);
-      console.log('[Socket] Connected:', newSocket.id);
-    });
-
-    newSocket.on('disconnect', () => {
-      setConnected(false);
-      console.log('[Socket] Disconnected');
-    });
-
-    newSocket.on('connect_error', (err) => {
-      console.error('[Socket] Connection error:', err.message);
-      
-      if (err.message === 'Authentication error') {
-        newSocket.disconnect();
+    socket.on('connect', () => setConnection({ socket, token }));
+    socket.on('disconnect', () => setConnection(null));
+    socket.on('connect_error', (err) => {
+      if (err.message === 'Authentication error' && token === localStorage.getItem('codecollab-token')) {
+        window.dispatchEvent(new Event('codecollab:unauthorized'));
       }
     });
-
-    setSocket(newSocket);
-
+    socket.connect();
     return () => {
-      newSocket.disconnect();
+      socket.off();
+      socket.disconnect();
     };
-  }, []);
+  }, [token]);
 
-  return (
-    <SocketContext.Provider value={{ socket, connected }}>
-      {children}
-    </SocketContext.Provider>
-  );
+  const socket = connection?.token === token ? connection?.socket : null;
+  return <SocketContext.Provider value={{ socket, connected: Boolean(socket) }}>{children}</SocketContext.Provider>;
 }
 
 export function useSocket() {

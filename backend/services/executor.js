@@ -94,6 +94,7 @@ function startExecution(language, code, emit, stdin) {
   let compiling = false;
   let bytes = 0;
   let pending = stdin ?? '';
+  let ended = stdin !== undefined;
 
   function finish(exitCode, error) {
     if (finished) return;
@@ -137,7 +138,7 @@ function startExecution(language, code, emit, stdin) {
     });
     if (build) return child.stdin.end();
 
-    if (stdin !== undefined) child.stdin.end(pending);
+    if (ended) child.stdin.end(pending);
     else if (pending) child.stdin.write(pending);
     if (child.pid) {
       metrics = setInterval(async () => {
@@ -169,12 +170,17 @@ function startExecution(language, code, emit, stdin) {
 
   return {
     input(text) {
-      if (finished || typeof text !== 'string' || text.length > 65536) return;
+      if (finished || ended || typeof text !== 'string' || text.length > 65536) return;
       if (compiling) {
         if (pending.length + text.length <= 65536) pending += text + '\n';
       } else if (child.stdin.writable) {
         child.stdin.write(text + '\n');
       }
+    },
+    end() {
+      if (finished || ended) return;
+      ended = true;
+      if (!compiling) child.stdin.end();
     },
     stop: () => finish(130),
   };
@@ -191,7 +197,7 @@ function executeCode(language, code, stdin = '') {
   });
 }
 
-function startShell(files, output) {
+function startShell(files, output, onClose) {
   if (!localExecutionEnabled()) throw new Error(DISABLED_MESSAGE);
   const work = workspace(files);
   let child;
@@ -214,6 +220,7 @@ function startShell(files, output) {
     if (child.pid && child.exitCode == null) child.kill('SIGKILL');
     work.cleanup();
     if (message) output('\r\n' + message + '\r\n');
+    onClose?.();
   }
   for (const stream of [child.stdout, child.stderr]) {
     stream.setEncoding('utf8').on('data', data => {

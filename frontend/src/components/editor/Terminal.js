@@ -1,339 +1,144 @@
 'use client';
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect } from 'react';
 
 export default function Terminal({ output, onClose, onRunWithInput, onSendStdin, onClear, onKill, socket, onDiagnoseError }) {
-  const [height, setHeight] = useState(200);
-  const [activeTab, setActiveTab] = useState('runner'); 
-  const [stdinInput, setStdinInput] = useState('');
-  const [shellInput, setShellInput] = useState('');
-  const [shellOutput, setShellOutput] = useState('');
+  const [height, setHeight] = useState(220);
+  const [shell, setShell] = useState(false);
+  const [stdin, setStdin] = useState('');
+  const [command, setCommand] = useState('');
+  const [transcript, setTranscript] = useState('');
+  const [ready, setReady] = useState(false);
+  const drag = useRef(null);
+  const log = useRef(null);
 
-  const isDragging = useRef(false);
-  const startY = useRef(0);
-  const startHeight = useRef(0);
-  const scrollRef = useRef(null);
-  const shellScrollRef = useRef(null);
-
-  
   useEffect(() => {
-    if (activeTab === 'runner' && scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
-    } else if (activeTab === 'shell' && shellScrollRef.current) {
-      shellScrollRef.current.scrollTop = shellScrollRef.current.scrollHeight;
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [output, transcript, shell]);
+
+  useEffect(() => {
+    if (!socket || !shell) return;
+    function append(data) {
+      setTranscript(prev => (prev + data).slice(-1024 * 1024));
     }
-  }, [output, shellOutput, activeTab]);
-
-  
-  useEffect(() => {
-    if (!socket || activeTab !== 'shell') return;
-
-    
+    socket.on('terminal-output', append);
+    socket.on('terminal-ready', setReady);
     socket.emit('terminal-init');
-
-    const handleOutput = (data) => {
-      setShellOutput(prev => prev + data);
-    };
-
-    socket.on('terminal-output', handleOutput);
-
     return () => {
-      socket.off('terminal-output', handleOutput);
+      socket.off('terminal-output', append);
+      socket.off('terminal-ready', setReady);
+      if (socket.connected) socket.emit('terminal-close');
     };
-  }, [socket, activeTab]);
+  }, [socket, shell]);
 
-  const handleMouseDown = useCallback((e) => {
-    e.preventDefault();
-    isDragging.current = true;
-    startY.current = e.clientY;
-    startHeight.current = height;
-    document.body.style.cursor = 'ns-resize';
-    document.body.style.userSelect = 'none';
+  function enterShell() {
+    setTranscript('');
+    setCommand('');
+    setReady(false);
+    if (shell) socket.emit('terminal-init');
+    else setShell(true);
+  }
 
-    function onMouseMove(ev) {
-      if (!isDragging.current) return;
-      const delta = startY.current - ev.clientY;
-      const newHeight = Math.max(100, Math.min(600, startHeight.current + delta));
-      setHeight(newHeight);
-    }
-
-    function onMouseUp() {
-      isDragging.current = false;
-      document.body.style.cursor = '';
-      document.body.style.userSelect = '';
-      document.removeEventListener('mousemove', onMouseMove);
-      document.removeEventListener('mouseup', onMouseUp);
-    }
-
-    document.addEventListener('mousemove', onMouseMove);
-    document.addEventListener('mouseup', onMouseUp);
-  }, [height]);
-
-  const handleRunnerSubmit = (e) => {
-    e.preventDefault();
-    if (output?.running) {
-      if (onSendStdin) onSendStdin(stdinInput);
-      setStdinInput('');
+  function submit(event) {
+    event.preventDefault();
+    if (shell) {
+      if (!ready || !command.trim()) return;
+      socket.emit('terminal-input', command + '\n');
+      setTranscript(prev => prev + '$ ' + command + '\n');
+      setCommand('');
     } else {
-      if (onRunWithInput) onRunWithInput(stdinInput);
+      if (output?.running) onSendStdin(stdin);
+      else onRunWithInput(stdin);
+      setStdin('');
     }
-  };
+  }
 
-  const handleShellSubmit = (e) => {
-    e.preventDefault();
-    if (!shellInput.trim()) return;
-    if (socket) {
-      socket.emit('terminal-input', shellInput + '\n');
-    }
-    setShellInput('');
-  };
+  function resize(value) {
+    setHeight(Math.min(650, Math.max(140, value)));
+  }
 
-  const handleRunnerKeyDown = (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      handleRunnerSubmit(e);
-    }
-  };
-
-  const handleShellKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      handleShellSubmit(e);
-    }
-  };
-
-  const clearShell = () => {
-    setShellOutput('');
-    if (socket) {
-      socket.emit('terminal-init');
-    }
-  };
-
+  const button = 'px-2 py-1 rounded-sm hover:bg-brand-surface2 aria-pressed:text-brand-accent aria-pressed:bg-brand-accentMuted disabled:opacity-50';
   return (
-    <div
-      className="border-t border-brand-border flex flex-col shrink-0"
-      style={{ height: `${height}px`, backgroundColor: 'var(--base)' }}
-    >
-      {}
+    <section className="border-t border-brand-border flex flex-col min-w-0 shrink-0 bg-brand-base text-xs"
+      style={{ height, maxHeight: '65%' }} aria-label="Terminal">
       <div
-        onMouseDown={handleMouseDown}
-        className="h-1 cursor-ns-resize hover:bg-brand-accent shrink-0 transition-colors"
-        style={{ backgroundColor: 'var(--border)' }}
+        role="separator" aria-label="Resize terminal" aria-orientation="horizontal" tabIndex={0}
+        aria-valuenow={height} aria-valuemin={140} aria-valuemax={650}
+        className="h-1.5 cursor-ns-resize hover:bg-brand-accent shrink-0 touch-none transition-colors"
+        onPointerDown={e => {
+          e.currentTarget.setPointerCapture(e.pointerId);
+          drag.current = { height, y: e.clientY };
+        }}
+        onPointerMove={e => {
+          if (drag.current) resize(drag.current.height + drag.current.y - e.clientY);
+        }}
+        onLostPointerCapture={() => { drag.current = null; }}
+        onKeyDown={e => {
+          if (e.key === 'ArrowUp') resize(height + 40);
+          if (e.key === 'ArrowDown') resize(height - 40);
+        }}
       />
-
-      {}
-      <div
-        className="h-7 px-3 flex items-center justify-between border-b border-brand-border shrink-0"
-        style={{ backgroundColor: 'var(--surface-1)' }}
-      >
-        {}
-        <div className="flex gap-2 h-full items-center">
-          <button
-            onClick={() => setActiveTab('runner')}
-            className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 border transition-colors cursor-pointer
-              ${activeTab === 'runner'
-                ? 'border-brand-accent text-brand-accent bg-brand-accentMuted'
-                : 'border-transparent text-brand-text3 hover:text-brand-text2'}`}
-            style={activeTab === 'runner' ? { borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--accent-muted)' } : {}}
-          >
-            Runner Output
-          </button>
-          <button
-            onClick={() => setActiveTab('shell')}
-            className={`text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 border transition-colors cursor-pointer
-              ${activeTab === 'shell'
-                ? 'border-brand-accent text-brand-accent bg-brand-accentMuted'
-                : 'border-transparent text-brand-text3 hover:text-brand-text2'}`}
-            style={activeTab === 'shell' ? { borderColor: 'var(--accent)', color: 'var(--accent)', backgroundColor: 'var(--accent-muted)' } : {}}
-          >
-            Interactive CLI
-          </button>
+      <div className="px-2 py-1 flex items-center justify-between border-b border-brand-border shrink-0 bg-brand-surface1 flex-wrap gap-1">
+        <div className="flex gap-1">
+          <button onClick={() => setShell(false)} className={button} aria-pressed={!shell}>Runner</button>
+          <button onClick={() => { if (!shell) enterShell(); }} className={button} aria-pressed={shell}>Shell</button>
         </div>
-
-        {}
-        <div className="flex items-center gap-2">
-          {activeTab === 'runner' ? (
-            <>
-              {onKill && (
-                <button
-                  onClick={onKill}
-                  disabled={!output?.running}
-                  className="text-[9px] font-mono px-1.5 py-0.5 border border-brand-error/40 hover:border-brand-error text-brand-error hover:bg-brand-error/10 disabled:opacity-30 disabled:pointer-events-none transition-colors rounded-sm cursor-pointer"
-                  title="Force stop execution"
-                >
-                  Stop
-                </button>
-              )}
-              {onClear && (
-                <button
-                  onClick={onClear}
-                  className="text-[9px] font-mono px-1.5 py-0.5 border border-brand-border text-brand-text3 hover:text-brand-text1 transition-colors rounded-sm cursor-pointer"
-                  title="Clear output"
-                >
-                  Clear
-                </button>
-              )}
-            </>
+        <div className="flex gap-1">
+          {shell ? (
+            <button onClick={enterShell} className={button} title="Reload saved project files">Restart</button>
           ) : (
-            <button
-              onClick={clearShell}
-              className="text-[9px] font-mono px-1.5 py-0.5 border border-brand-border text-brand-text3 hover:text-brand-text1 transition-colors rounded-sm cursor-pointer"
-              title="Reset terminal"
-            >
-              Reset CLI
-            </button>
+            <>
+              <button onClick={onKill} disabled={!output?.running} className={button + ' text-brand-error'}>Stop</button>
+              <button onClick={onClear} disabled={output?.running} className={button}>Clear</button>
+            </>
           )}
-
-          <button
-            onClick={() => setHeight(h => Math.min(600, h + 100))}
-            className="text-[10px] text-brand-text3 hover:text-brand-text1 font-mono cursor-pointer"
-            title="Expand"
-          >▲</button>
-          <button
-            onClick={() => setHeight(h => Math.max(100, h - 100))}
-            className="text-[10px] text-brand-text3 hover:text-brand-text1 font-mono cursor-pointer"
-            title="Shrink"
-          >▼</button>
-          <button onClick={onClose} className="text-xs text-brand-text3 hover:text-brand-text1 cursor-pointer" title="Close">×</button>
+          <button onClick={onClose} className={button} aria-label="Close terminal">✕</button>
         </div>
       </div>
 
-      {}
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        {activeTab === 'runner' ? (
-          
-          <div
-            ref={scrollRef}
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              overflowY: 'auto',
-              padding: '12px',
-              backgroundColor: 'var(--base)',
-            }}
-            className="font-mono text-xs"
-          >
-            {!output && (
-              <div className="text-brand-text3">
-                <span className="mr-1" style={{ color: 'var(--success)' }}>$</span> Ready. Click <span style={{ color: 'var(--accent)' }}>▶ Run</span> to execute the current file.
-              </div>
-            )}
-            {output?.running && (
-              <div className="text-brand-text3">
-                <span className="mr-1" style={{ color: 'var(--success)' }}>$</span> Running<span className="animate-cursor-blink">▌</span>
-              </div>
-            )}
-            {output?.stdout && (
-              <pre className="text-brand-text1 whitespace-pre-wrap">{output.stdout}</pre>
-            )}
-            {output?.stderr && (
-              <pre className="whitespace-pre-wrap" style={{ color: 'var(--error)' }}>{output.stderr}</pre>
-            )}
+      <div ref={log} className="flex-1 min-h-0 p-3 overflow-auto font-mono" role="log">
+        {shell ? (
+          <pre className="whitespace-pre-wrap break-all">{transcript || 'Loading saved files…'}</pre>
+        ) : (
+          <>
+            {!output && <p className="text-brand-text3">Run the open file on this computer.</p>}
+            {output?.running && <p className="text-brand-text3">Running…</p>}
+            {output?.stdout && <pre className="whitespace-pre-wrap break-all">{output.stdout}</pre>}
+            {output?.stderr && <pre className="whitespace-pre-wrap break-all text-brand-error">{output.stderr}</pre>}
             {output && !output.running && (
-              <div className="mt-2 pt-2 border-t border-brand-border text-brand-text3 text-[10px] flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <span>Exit: {output.exitCode}</span>
-                  <span>·</span>
-                  <span>{output.executionTime}ms</span>
-                  {output.memoryUsage > 0 && (
-                    <>
-                      <span>·</span>
-                      <span>{(output.memoryUsage / 1024 / 1024).toFixed(2)} MB</span>
-                    </>
-                  )}
-                </div>
-                {output.exitCode !== 0 && onDiagnoseError && (
-                  <button
-                    onClick={() => onDiagnoseError(output.stderr)}
-                    className="px-2 py-0.5 border border-brand-error text-brand-error bg-brand-error/10 hover:bg-brand-error hover:text-brand-base transition-colors rounded-sm cursor-pointer"
-                    style={{ borderColor: 'var(--error)', color: 'var(--error)' }}
-                  >
-                    💡 Explain Error
-                  </button>
+              <div className="mt-2 pt-2 border-t border-brand-border text-brand-text3 flex items-center justify-between flex-wrap gap-2">
+                <span>Exit {output.exitCode ?? 'unknown'} · {output.executionTime ?? 0} ms
+                  {output.memoryUsage > 0 && ' · ' + (output.memoryUsage / 1024 / 1024).toFixed(1) + ' MB'}
+                </span>
+                {output.exitCode !== 0 && output.stderr && onDiagnoseError && (
+                  <button onClick={() => onDiagnoseError(output.stderr)} className={button}>Explain error</button>
                 )}
               </div>
             )}
-          </div>
-        ) : (
-          
-          <div
-            ref={shellScrollRef}
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: 0,
-              right: 0,
-              bottom: 0,
-              overflowY: 'auto',
-              padding: '12px',
-              backgroundColor: 'var(--base)',
-            }}
-            className="font-mono text-xs text-brand-text2"
-          >
-            {shellOutput ? (
-              <pre className="whitespace-pre-wrap">{shellOutput}</pre>
-            ) : (
-              <div className="text-brand-text3">
-                <span className="mr-1" style={{ color: 'var(--accent)' }}>$</span> Shell ready. Type command at the bottom to execute (e.g. `npm install`, `ls`, `python --version`).
-              </div>
-            )}
-          </div>
+          </>
         )}
       </div>
 
-      {}
-      {activeTab === 'runner' ? (
-        
-        <form
-          onSubmit={handleRunnerSubmit}
-          className="shrink-0 px-2 py-1.5 border-t border-brand-border flex items-start gap-2"
-          style={{ backgroundColor: 'var(--surface-1)' }}
-        >
-          <span className="text-[10px] font-mono text-brand-text3 shrink-0 mt-1">stdin:</span>
-          <textarea
-            value={stdinInput}
-            onChange={e => setStdinInput(e.target.value)}
-            onKeyDown={handleRunnerKeyDown}
-            rows={Math.min(4, stdinInput.split('\n').length || 1)}
-            placeholder={output?.running ? "Type input (Enter to Send, Shift+Enter for new line)..." : "Paste input (e.g. multi-line competitive programming input)..."}
-            className="flex-1 px-2 py-1 text-xs font-mono text-brand-text1 border border-brand-border placeholder:text-brand-text3 focus:outline-none resize-none"
-            style={{ backgroundColor: 'var(--base)' }}
-          />
-          <button
-            type="submit"
-            className="px-2 py-1 text-[10px] font-mono shrink-0 mt-0.5 cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-          >
-            {output?.running ? 'Send' : '▶ Run'}
-          </button>
-        </form>
-      ) : (
-        
-        <form
-          onSubmit={handleShellSubmit}
-          className="shrink-0 px-2 py-1.5 border-t border-brand-border flex items-center gap-2"
-          style={{ backgroundColor: 'var(--surface-1)' }}
-        >
-          <span className="text-xs font-mono text-brand-accent shrink-0" style={{ color: 'var(--accent)' }}>$</span>
-          <input
-            value={shellInput}
-            onChange={e => setShellInput(e.target.value)}
-            onKeyDown={handleShellKeyDown}
-            placeholder="Type command and press Enter..."
-            className="flex-1 px-2 py-1 text-xs font-mono text-brand-text1 border border-brand-border placeholder:text-brand-text3 focus:outline-none"
-            style={{ backgroundColor: 'var(--base)' }}
-          />
-          <button
-            type="submit"
-            className="px-3 py-1 text-[10px] font-mono shrink-0 cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-          >
-            Run
-          </button>
-        </form>
-      )}
-    </div>
+      <form onSubmit={submit} className="shrink-0 p-2 border-t border-brand-border flex items-center gap-2 bg-brand-surface1">
+        {shell ? (
+          <input className="flex-1 min-w-0 px-2 py-1 font-mono border border-brand-border bg-brand-base"
+            aria-label="Shell command" placeholder="Enter a command" value={command} disabled={!ready}
+            maxLength={65535} onChange={e => setCommand(e.target.value)} />
+        ) : (
+          <textarea className="flex-1 min-w-0 px-2 py-1 font-mono border border-brand-border bg-brand-base resize-none"
+            aria-label="Standard input" value={stdin} rows={Math.min(3, stdin.split('\n').length)} maxLength={65535}
+            onChange={e => setStdin(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) submit(e);
+            }}
+            placeholder={output?.running ? 'Type input, then press Enter' : 'Optional standard input'} />
+        )}
+        {!shell && output?.running && (
+          <button type="button" title="End standard input" onClick={() => socket.emit('execute-eof')} className={button}>EOF</button>
+        )}
+        <button type="submit" disabled={shell && !ready} className="px-3 py-1 rounded-sm bg-brand-accent text-brand-base disabled:opacity-50">
+          {!shell && output?.running ? 'Send' : 'Run'}
+        </button>
+      </form>
+    </section>
   );
 }

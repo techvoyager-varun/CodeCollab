@@ -1,576 +1,282 @@
 'use client';
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useEffectEvent, useSyncExternalStore } from 'react';
 import { useParams, useRouter } from 'next/navigation';
+import Link from 'next/link';
+import dynamic from 'next/dynamic';
+import { ArrowLeft, Search, UserPlus, X, FilePlus2, Download, PenTool, Check, CloudOff } from 'lucide-react';
 import { useAuth } from '@/contexts/AuthContext';
-import { useSocket } from '@/contexts/SocketContext';
 import { SocketProvider } from '@/contexts/SocketContext';
 import { useToast } from '@/contexts/ToastContext';
 import { api } from '@/lib/api';
-import dynamic from 'next/dynamic';
+import ProjectMembers from '@/components/dashboard/ProjectMembers';
+import ThemeToggle from '@/components/ui/ThemeToggle';
 import FileTree from '@/components/editor/FileTree';
 import ChatPanel from '@/components/editor/ChatPanel';
-import AIPanel from '@/components/editor/AIPanel';
 import PresenceBar from '@/components/editor/PresenceBar';
 import Terminal from '@/components/editor/Terminal';
-import Toolbar from '@/components/editor/Toolbar';
+import Toolbar, { panels } from '@/components/editor/Toolbar';
 import TabBar from '@/components/editor/TabBar';
 import VersionHistory from '@/components/editor/VersionHistory';
-import ThemeToggle from '@/components/ui/ThemeToggle';
 import VoiceManager from '@/components/editor/VoiceManager';
 import ReviewPanel from '@/components/editor/ReviewPanel';
 import DSAPanel from '@/components/editor/DSAPanel';
-
+import SettingsPanel, { initialSettings } from '@/components/editor/SettingsPanel';
+import QuickOpen from '@/components/editor/QuickOpen';
+import useDocuments from '@/components/editor/useDocuments';
+import useReviews from '@/components/editor/useReviews';
+import useRoom from '@/components/editor/useRoom';
+import { download, exportProject } from '@/components/editor/download';
+import './workspace.css';
 
 const EditorPanel = dynamic(() => import('@/components/editor/EditorPanel'), { ssr: false });
+const Comparison = dynamic(() => import('@/components/editor/EditorPanel').then(m => m.Comparison), { ssr: false });
 const Whiteboard = dynamic(() => import('@/components/editor/Whiteboard'), { ssr: false });
+const AIPanel = dynamic(() => import('@/components/editor/AIPanel'));
+const Markdown = dynamic(() => import('@/components/editor/Markdown'));
 
-function RoomContent() {
-  const { id: roomId } = useParams();
-  const { user, loading: authLoading } = useAuth();
-  const { socket, connected } = useSocket();
+const narrow = () => window.matchMedia('(max-width: 900px)').matches;
+function subscribeToWidth(listener) {
+  const query = window.matchMedia('(max-width: 900px)');
+  query.addEventListener('change', listener);
+  return () => query.removeEventListener('change', listener);
+}
+
+function Workspace({ room, user }) {
+  const { socket, users, cursors, executionEnabled, output, setOutput, accessError } = useRoom(room.id);
+  const docs = useDocuments(room, user, socket);
+  const [board, setBoard] = useState(false);
+  const active = board ? null : docs.current;
+  const reviews = useReviews(active?.deleted ? null : active?.id, socket);
+  const [reviewLine, setReviewLine] = useState(null);
+  const [focusLine, setFocusLine] = useState(null);
+  const [selection, setSelection] = useState('');
+  const [settings, setSettings] = useState(initialSettings);
+  const [panel, setPanel] = useState(() => narrow() ? null : 'chat');
+  const [showFiles, setFiles] = useState(() => !narrow());
+  const [palette, setPalette] = useState(false);
+  const [invite, setInvite] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [terminal, setTerminal] = useState(false);
+  const [errorPrompt, setErrorPrompt] = useState(null);
+  const [unread, setUnread] = useState(0);
+  const small = useSyncExternalStore(subscribeToWidth, narrow, () => false);
   const toast = useToast();
-  const router = useRouter();
 
-  const [room, setRoom] = useState(null);
-  const [files, setFiles] = useState([]);
-  const [openFiles, setOpenFiles] = useState([]);
-  const [activeFileId, setActiveFileId] = useState(null);
-  const [activeFile, setActiveFile] = useState(null);
-  const [showWhiteboard, setShowWhiteboard] = useState(false);
-  const [rightPanel, setRightPanel] = useState('chat'); 
-  const [reviewComments, setReviewComments] = useState([]);
-  const [editorFocusLine, setEditorFocusLine] = useState(null);
-  const [aiPrefilledPrompt, setAiPrefilledPrompt] = useState('');
-  const [aiPrefilledMode, setAiPrefilledMode] = useState('');
-  const [showTerminal, setShowTerminal] = useState(false);
-  const [terminalOutput, setTerminalOutput] = useState(null);
-  const [showFileTree, setShowFileTree] = useState(true);
-  const [showRightPanel, setShowRightPanel] = useState(true);
-  const [roomUsers, setRoomUsers] = useState([]);
-  const [remoteCursors, setRemoteCursors] = useState({});
-  const [showInviteModal, setShowInviteModal] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState([]);
-
-  const handleSearch = useCallback(async (q) => {
-    setSearchQuery(q);
-    if (q.length < 2) {
-      setSearchResults([]);
-      return;
-    }
-    try {
-      const data = await api.get(`/api/auth/search?q=${q}`);
-      setSearchResults(data.users);
-    } catch (e) {
-      
-    }
-  }, []);
-
-  const handleInvite = useCallback(async (userId) => {
-    try {
-      await api.post(`/api/projects/${room.project_id}/members`, { userId });
-      toast.success('Member invited');
-      setSearchQuery('');
-      setSearchResults([]);
-      setShowInviteModal(false);
-    } catch (err) {
-      toast.error(err.message);
-    }
-  }, [room, toast]);
-
-  
-  useEffect(() => {
-    if (!authLoading && !user) { router.push('/login'); return; }
-    if (!user) return;
-
-    async function loadRoom() {
-      try {
-        const data = await api.get(`/api/rooms/${roomId}`);
-        setRoom(data.room);
-        const fileData = await api.get(`/api/files/tree/${data.room.project_id}`);
-        setFiles(fileData.files);
-      } catch (err) {
-        toast.error('Failed to load room');
-        router.push('/dashboard');
-      }
-    }
-    loadRoom();
-  }, [roomId, user, authLoading]);
-
-  
-  useEffect(() => {
-    if (!socket || !connected || !user || !room) return;
-
-    socket.emit('join-room', {
-      roomId,
-      user: { id: user.id, username: user.username, avatarColor: user.avatar_color }
-    });
-
-    socket.on('room-users', (users) => setRoomUsers(users));
-    socket.on('user-joined', ({ username }) => toast.info(`${username} joined`));
-    socket.on('user-left', ({ username }) => toast.info(`${username} left`));
-
-    socket.on('code-change', ({ fileId, changes }) => {
-      if (fileId === activeFileId) {
-        
-      }
-    });
-
-    socket.on('cursor-move', ({ userId, username, avatarColor, fileId, position, selection }) => {
-      setRemoteCursors(prev => ({ ...prev, [userId]: { username, avatarColor, fileId, position, selection } }));
-    });
-
-    socket.on('cursor-remove', ({ userId }) => {
-      setRemoteCursors(prev => { const n = { ...prev }; delete n[userId]; return n; });
-    });
-
-    socket.on('file-saved', ({ fileId, savedBy }) => {
-      toast.info(`${savedBy} saved a file`);
-    });
-
-    socket.on('file-tree-change', () => {
-      if (room) {
-        api.get(`/api/files/tree/${room.project_id}`).then(d => setFiles(d.files));
-      }
-    });
-
-    socket.on('execute-output', (payload) => {
-      setTerminalOutput(prev => {
-        if (payload.type === 'stdout') {
-          return {
-            ...prev,
-            stdout: (prev?.stdout || '') + payload.data
-          };
-        } else if (payload.type === 'stderr') {
-          return {
-            ...prev,
-            stderr: (prev?.stderr || '') + payload.data
-          };
-        } else if (payload.type === 'exit') {
-          return {
-            ...prev,
-            running: false,
-            exitCode: payload.exitCode,
-            executionTime: payload.executionTime,
-            memoryUsage: payload.memoryUsage
-          };
-        }
-        return prev;
-      });
-    });
-
-    return () => {
-      socket.emit('leave-room');
-      socket.off('room-users');
-      socket.off('user-joined');
-      socket.off('user-left');
-      socket.off('code-change');
-      socket.off('cursor-move');
-      socket.off('cursor-remove');
-      socket.off('file-saved');
-      socket.off('file-tree-change');
-      socket.off('execute-output');
-    };
-  }, [socket, connected, user, room, roomId]);
-
-  
-  const openFile = useCallback(async (fileId) => {
-    try {
-      const data = await api.get(`/api/files/${fileId}/content`);
-      const file = data.file;
-      setActiveFileId(fileId);
-      setActiveFile(file);
-      setShowWhiteboard(false);
-      if (!openFiles.find(f => f.id === fileId)) {
-        setOpenFiles(prev => [...prev, { id: file.id, name: file.name, language: file.language }]);
-      }
-    } catch (err) {
-      toast.error('Failed to open file');
-    }
-  }, [openFiles]);
-
-  const closeFile = useCallback((fileId) => {
-    setOpenFiles(prev => {
-      const remaining = prev.filter(f => f.id !== fileId);
-      if (activeFileId === fileId) {
-        if (remaining.length > 0) {
-          openFile(remaining[remaining.length - 1].id);
-        } else {
-          setActiveFileId(null);
-          setActiveFile(null);
-          setShowWhiteboard(true);
-        }
-      }
-      return remaining;
-    });
-  }, [activeFileId, openFile]);
-
-  const handleSave = useCallback(async (content) => {
-    if (!activeFileId) return;
-    try {
-      await api.put(`/api/files/${activeFileId}`, { content });
-      if (socket) socket.emit('file-save', { fileId: activeFileId, content });
-      toast.success('Saved');
-    } catch (err) {
-      toast.error('Save failed');
-    }
-  }, [activeFileId, socket]);
-
-  const handleRunCode = useCallback((stdin = '') => {
-    if (!activeFile || !socket) return;
-    const stdinStr = typeof stdin === 'string' ? stdin : '';
-    setShowTerminal(true);
-    setTerminalOutput({ stdout: '', stderr: '', running: true });
-    socket.emit('execute-start', { code: activeFile.content, language: activeFile.language });
-    if (stdinStr) {
-      socket.emit('execute-stdin', { text: stdinStr });
-    }
-  }, [activeFile, socket]);
-
-  const handleSendStdin = useCallback((text) => {
-    if (!socket) return;
-    setTerminalOutput(prev => ({
-      ...prev,
-      stdout: (prev?.stdout || '') + text + '\n'
-    }));
-    socket.emit('execute-stdin', { text });
-  }, [socket]);
-
-  const handleClearTerminal = useCallback(() => {
-    setTerminalOutput(null);
-  }, []);
-
-  const handleKillTerminal = useCallback(() => {
-    if (socket) {
-      socket.emit('execute-kill');
-    }
-    setTerminalOutput(prev => prev ? { ...prev, running: false } : null);
-  }, [socket]);
-
-  
-  const handleAddComment = useCallback(async (lineNumber, text) => {
-    if (!activeFileId) return;
-    try {
-      const data = await api.post('/api/reviews', {
-        fileId: activeFileId,
-        lineNumber,
-        comment: text
-      });
-      setReviewComments(prev => {
-        if (prev.find(c => c.id === data.review.id)) return prev;
-        return [...prev, data.review].sort((a, b) => a.line_number - b.line_number);
-      });
-      toast.success('Comment added');
-    } catch (err) {
-      toast.error(err.message);
-    }
-  }, [activeFileId, toast]);
-
-  const handleDeleteComment = useCallback(async (commentId) => {
-    try {
-      await api.delete(`/api/reviews/${commentId}`);
-      setReviewComments(prev => prev.filter(c => c.id !== commentId));
-      toast.success('Comment resolved');
-    } catch (err) {
-      toast.error(err.message);
-    }
-  }, [toast]);
-
-  const handleEditorCommentClick = useCallback((lineNumber) => {
-    setRightPanel('review');
-    setShowRightPanel(true);
-  }, []);
-
-  const handleDiagnoseError = useCallback((stderr) => {
-    setAiPrefilledPrompt(stderr);
-    setAiPrefilledMode('debug');
-    setRightPanel('ai');
-    setShowRightPanel(true);
-  }, []);
-
-  
-  useEffect(() => {
-    if (!activeFileId) {
-      setReviewComments([]);
-      return;
-    }
-    async function fetchComments() {
-      try {
-        const data = await api.get(`/api/reviews/${activeFileId}`);
-        setReviewComments(data.reviews);
-      } catch (err) {
-        console.error('Failed to fetch review comments', err);
-      }
-    }
-    fetchComments();
-  }, [activeFileId]);
-
-  
-  useEffect(() => {
-    if (!socket || !activeFileId) return;
-
-    const handleCommentAdd = (newComment) => {
-      setReviewComments(prev => {
-        if (prev.find(c => c.id === newComment.id)) return prev;
-        return [...prev, newComment].sort((a, b) => a.line_number - b.line_number);
-      });
-    };
-
-    const handleCommentDelete = ({ id }) => {
-      setReviewComments(prev => prev.filter(c => c.id !== id));
-    };
-
-    socket.on(`file-comment-add:${activeFileId}`, handleCommentAdd);
-    socket.on(`file-comment-delete`, handleCommentDelete);
-
-    return () => {
-      socket.off(`file-comment-add:${activeFileId}`, handleCommentAdd);
-      socket.off(`file-comment-delete`, handleCommentDelete);
-    };
-  }, [socket, activeFileId]);
-
-  if (authLoading || !user || !room) {
-    return <main className="flex-1 flex items-center justify-center"><div className="text-sm text-brand-text2">Loading workspace...</div></main>;
+  function choosePanel(id) {
+    if (small) setFiles(false);
+    if (id === 'chat') setUnread(0);
+    setPanel(id);
   }
+  function toggleFiles() {
+    if (small) setPanel(null);
+    setFiles(v => !v);
+  }
+  function open(id) {
+    setBoard(false);
+    setFocusLine(null);
+    setSelection('');
+    setReviewLine(null);
+    if (small) setFiles(false);
+    docs.open(id);
+  }
+  const commentAt = useCallback(lineNumber => {
+    setPanel('review');
+    setReviewLine({ lineNumber });
+  }, []);
+  async function exportZip() {
+    if (exporting) return;
+    setExporting(true);
+    try { await exportProject(room.project_name, docs.files, docs.tabs); }
+    catch (e) { toast.error(e.message); }
+    finally { setExporting(false); }
+  }
+  function run(stdin) {
+    if (!active || !socket || !executionEnabled || output?.running) return;
+    setTerminal(true);
+    setOutput({ stdout: '', stderr: '', running: true });
+    socket.emit('execute-start', { code: active.content, language: active.language });
+    if (typeof stdin === 'string' && stdin) socket.emit('execute-stdin', { text: stdin });
+  }
+  const saveAll = () => docs.tabs.forEach(doc => docs.save(doc));
+  const commands = [
+    { label: 'Save active file', shortcut: 'Ctrl S', run: () => docs.save(active), disabled: !active },
+    { label: 'Save all files', shortcut: 'Ctrl ⇧ S', run: saveAll },
+    { label: 'Download project ZIP', run: exportZip, disabled: exporting || !docs.files.length },
+    { label: 'Download current file', run: () => download(active.name, active.content), disabled: !active },
+    { label: 'Toggle files', shortcut: 'Ctrl B', run: toggleFiles },
+    { label: 'Open whiteboard', run: () => setBoard(true) },
+    { label: 'Project members', run: () => setInvite(true) },
+    { label: docs.autoSave ? 'Disable auto save' : 'Enable auto save', run: docs.toggleAutoSave },
+    ...panels.map(([id, label]) => ({ label: 'Open ' + label, run: () => choosePanel(id) })),
+  ];
+  const keyHandler = useEffectEvent(e => {
+    if (e.key === 'Escape' && !document.querySelector('dialog[open]')) {
+      if (small) { setFiles(false); setPanel(null); }
+      return;
+    }
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
+    const key = e.key.toLowerCase();
+    if (!['k', 'p', 'b', 's'].includes(key)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (key === 'k' || key === 'p') setPalette(true);
+    if (key === 'b') toggleFiles();
+    if (key === 's') {
+      if (e.shiftKey) saveAll();
+      else docs.save(active);
+    }
+  });
+  useEffect(() => {
+    const listener = e => keyHandler(e);
+    window.addEventListener('keydown', listener, true);
+    return () => window.removeEventListener('keydown', listener, true);
+  }, []);
 
-  return (
-    <main className="flex-1 flex flex-col h-screen overflow-hidden">
-      {}
-      <header className="h-10 border-b border-brand-border flex items-center justify-between px-3 shrink-0">
-        <div className="flex items-center gap-3">
-          <button onClick={() => router.push('/dashboard')} className="text-xs text-brand-text2 hover:text-brand-text1">← Back</button>
-          <span className="text-xs font-semibold" style={{ color: 'var(--accent)' }}>{room.project_name}</span>
-          <span className="text-xs text-brand-text3 font-mono">/ {room.name}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <PresenceBar users={roomUsers} />
-          <button
-            onClick={() => setShowInviteModal(true)}
-            className="text-[10px] font-mono border border-brand-border px-1.5 py-0.5 hover:border-brand-borderActive text-brand-text2 hover:text-brand-text1 transition-colors"
-          >
-            + Invite
-          </button>
-          <div className="w-px h-4 bg-brand-border mx-1" />
-          <span className={`w-1.5 h-1.5 ${connected ? 'bg-brand-success' : 'bg-brand-error'}`} title={connected ? 'Connected' : 'Disconnected'} />
-          <ThemeToggle />
-        </div>
-      </header>
+  useEffect(() => {
+    if (!socket || panel === 'chat') return;
+    const increment = message => { if (message.user_id !== user.id) setUnread(v => v + 1); };
+    socket.on('chat-message', increment);
+    return () => socket.off('chat-message', increment);
+  }, [socket, panel, user.id]);
 
-      {}
-      {showInviteModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowInviteModal(false)}>
-          <div className="bg-brand-surface1 border border-brand-border p-6 w-full max-w-md animate-fade" style={{ backgroundColor: 'var(--surface-1)' }} onClick={e => e.stopPropagation()}>
-            <h2 className="text-sm font-bold mb-4 font-sans">Invite Teammate</h2>
+  const showBoard = () => { setBoard(true); if (small) { setPanel(null); setFiles(false); } };
+  const status = active?.deleted ? 'Deleted on server' : active?.conflict ? 'Conflict' :
+    active?.pending !== undefined ? 'Saving…' : active?.content !== active?.saved ? 'Unsaved' : 'Saved';
 
-            {}
-            <div className="mb-4">
-              <label className="text-[10px] font-mono uppercase tracking-widest text-brand-text3 mb-1.5 block">Invite Link</label>
-              <div className="flex gap-1">
-                <input
-                  readOnly
-                  value={typeof window !== 'undefined' ? `${window.location.origin}/room/${roomId}` : ''}
-                  className="flex-1 px-2 py-1.5 bg-brand-base border border-brand-border text-xs text-brand-text1 font-mono focus:outline-none"
-                  style={{ backgroundColor: 'var(--base)' }}
-                />
-                <button
-                  onClick={() => {
-                    navigator.clipboard.writeText(`${window.location.origin}/room/${roomId}`);
-                    toast.success('Link copied!');
-                  }}
-                  className="px-3 py-1.5 text-xs font-medium shrink-0"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-                >
-                  Copy
-                </button>
-              </div>
-              <p className="text-[10px] text-brand-text3 mt-1">Share this link with teammates to invite them.</p>
-            </div>
-
-            {}
-            <div className="flex flex-col gap-3">
-              <label className="text-[10px] font-mono uppercase tracking-widest text-brand-text3">Or search by username</label>
-              <input
-                value={searchQuery}
-                onChange={e => handleSearch(e.target.value)}
-                placeholder="Search username or email..."
-                className="px-3 py-2 bg-brand-base border border-brand-border text-xs text-brand-text1 placeholder:text-brand-text3 focus:outline-none"
-                style={{ backgroundColor: 'var(--base)' }}
-              />
-              <div className="max-h-48 overflow-y-auto flex flex-col divide-y divide-brand-border border border-brand-border bg-brand-base" style={{ backgroundColor: 'var(--base)' }}>
-                {searchResults.length === 0 ? (
-                  <p className="p-3 text-[11px] text-brand-text3 text-center">No users found</p>
-                ) : (
-                  searchResults.map(u => (
-                    <div key={u.id} className="p-2 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <div
-                          className="w-5 h-5 shrink-0 flex items-center justify-center text-[9px] font-bold text-brand-base"
-                          style={{ backgroundColor: u.avatar_color || 'var(--accent)' }}
-                        >
-                          {u.username[0].toUpperCase()}
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold truncate text-brand-text1">{u.username}</p>
-                          <p className="text-[10px] text-brand-text3 truncate">{u.email}</p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() => handleInvite(u.id)}
-                        className="px-2 py-1 text-[10px] font-mono shrink-0 transition-colors"
-                        style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-                      >
-                        + Add
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-              <button
-                onClick={() => { setShowInviteModal(false); setSearchQuery(''); setSearchResults([]); }}
-                className="w-full py-2 text-xs border border-brand-border text-brand-text2 hover:text-brand-text1 font-mono mt-1"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {}
-      <Toolbar
-        onRun={handleRunCode}
-        onSave={() => activeFile && handleSave(activeFile.content)}
-        onToggleFileTree={() => setShowFileTree(v => !v)}
-        onToggleTerminal={() => setShowTerminal(v => !v)}
-        rightPanel={rightPanel}
-        onSetRightPanel={setRightPanel}
-        onToggleRightPanel={() => setShowRightPanel(v => !v)}
-        activeFile={activeFile}
-        showWhiteboard={showWhiteboard}
-        onSelectWhiteboard={() => {
-          setShowWhiteboard(true);
-          setActiveFileId(null);
-          setActiveFile(null);
-        }}
-      />
-
-      {}
-      <div className="flex-1 flex overflow-hidden">
-        {}
-        {showFileTree && (
-          <div className="w-56 border-r border-brand-border flex flex-col shrink-0 overflow-hidden" style={{ backgroundColor: 'var(--surface-1)' }}>
-            <FileTree
-              files={files}
-              activeFileId={activeFileId}
-              projectId={room.project_id}
-              onOpenFile={openFile}
-              onFilesChange={setFiles}
-              socket={socket}
-            />
-            <VoiceManager
-              socket={socket}
-              roomId={roomId}
-              currentUser={user}
-            />
-          </div>
-        )}
-
-        {}
-        <div className="flex-1 flex flex-col overflow-hidden">
-          <TabBar
-            files={openFiles}
-            activeFileId={activeFileId}
-            onSelect={(id) => openFile(id)}
-            onClose={closeFile}
-            showWhiteboard={showWhiteboard}
-            onSelectWhiteboard={() => {
-              setShowWhiteboard(true);
-              setActiveFileId(null);
-              setActiveFile(null);
-            }}
-          />
-          <div className="flex-1 min-h-0 overflow-hidden relative">
-            <div className="absolute inset-0">
-              {showWhiteboard ? (
-                <Whiteboard socket={socket} roomId={roomId} />
-              ) : activeFile ? (
-                <EditorPanel
-                  file={activeFile}
-                  onSave={handleSave}
-                  onChange={(content) => setActiveFile(prev => ({ ...prev, content }))}
-                  socket={socket}
-                  roomId={roomId}
-                  remoteCursors={remoteCursors}
-                  comments={reviewComments}
-                  onAddCommentClick={handleEditorCommentClick}
-                  focusLine={editorFocusLine}
-                />
-              ) : (
-                <div className="flex items-center justify-center h-full text-brand-text3 text-sm">
-                  <div className="text-center">
-                    <p className="text-lg mb-2" style={{ color: 'var(--accent)' }}>⌨</p>
-                    <p>Open a file or select Whiteboard to start collaborating</p>
-                  </div>
-                </div>
-              )}
-            </div>
-          </div>
-          {showTerminal && (
-            <Terminal
-              output={terminalOutput}
-              onClose={() => setShowTerminal(false)}
-              onRunWithInput={handleRunCode}
-              onSendStdin={handleSendStdin}
-              onClear={handleClearTerminal}
-              onKill={handleKillTerminal}
-              socket={socket}
-              onDiagnoseError={handleDiagnoseError}
-            />
-          )}
-        </div>
-
-        {}
-        {showRightPanel && (
-          <div className="w-72 border-l border-brand-border shrink-0" style={{ position: 'relative' }}>
-            <div style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
-              {rightPanel === 'chat' && <ChatPanel roomId={roomId} socket={socket} user={user} />}
-              {rightPanel === 'ai' && (
-                <AIPanel
-                  projectId={room.project_id}
-                  activeFile={activeFile}
-                  prefilledPrompt={aiPrefilledPrompt}
-                  prefilledMode={aiPrefilledMode}
-                />
-              )}
-              {rightPanel === 'history' && <VersionHistory fileId={activeFileId} onRollback={(content) => { setActiveFile(prev => ({ ...prev, content })); }} />}
-              {rightPanel === 'review' && (
-                <ReviewPanel
-                  comments={reviewComments}
-                  onAddComment={handleAddComment}
-                  onDeleteComment={handleDeleteComment}
-                  activeFile={activeFile}
-                  onSelectLine={(lineNumber) => setEditorFocusLine({ lineNumber, timestamp: Date.now() })}
-                />
-              )}
-              {rightPanel === 'dsa' && (
-                <DSAPanel
-                  activeFile={activeFile}
-                  terminalOutput={terminalOutput}
-                  onRunCode={handleRunCode}
-                />
-              )}
-            </div>
-          </div>
-        )}
+  return <main className="workspace">
+    <header className="room-header">
+      <div className="flex items-center min-w-0 gap-3">
+        <Link href="/dashboard" aria-label="Back to dashboard"><ArrowLeft size={18} /></Link>
+        <strong className="truncate text-brand-accent">{room.project_name}</strong>
+        <span className="hidden lg:inline font-mono text-xs text-brand-text3 truncate">/ {room.name}</span>
       </div>
-    </main>
-  );
+      <button className="find" onClick={() => setPalette(true)} aria-label="Find files and commands">
+        <Search size={15} /><span>Find files and commands</span><kbd>Ctrl K</kbd>
+      </button>
+      <div className="flex gap-3 items-center justify-end">
+        <div className="hidden sm:block"><PresenceBar users={users} /></div>
+        <button className="invite" onClick={() => setInvite(true)}><UserPlus size={15} />{room.owner_id === user.id ? 'Invite' : 'Members'}</button>
+        <ThemeToggle />
+      </div>
+    </header>
+    {invite && <ProjectMembers projectId={room.project_id} roomId={room.id} onClose={() => setInvite(false)} />}
+    {palette && <QuickOpen commands={commands} files={docs.files} open={open} close={() => setPalette(false)} />}
+    <Toolbar onRun={run} onSave={() => docs.save(active)} onFiles={toggleFiles} onTerminal={() => setTerminal(v => !v)}
+      panel={panel} onPanel={id => choosePanel(id === panel ? null : id)} active={active}
+      executionEnabled={executionEnabled} showFiles={showFiles} unread={unread} />
+    {accessError && <div role="alert" className="text-brand-error p-2">{accessError}</div>}
+    <div className="relative flex flex-1 min-h-0 overflow-hidden">
+      {small && (showFiles || panel) && <button className="absolute inset-0 bg-black/50 z-20" aria-label="Dismiss drawer" onClick={() => { setFiles(false); setPanel(null); }} />}
+      <aside className="file-side" hidden={!showFiles} aria-label="Project files">
+        <FileTree files={docs.files} activeFileId={active?.id} projectId={room.project_id}
+          onOpenFile={open} refresh={docs.refresh} onExport={exportZip} exporting={exporting} />
+        {socket && <VoiceManager socket={socket} roomId={room.id} currentUser={user} />}
+      </aside>
+      <div className="flex flex-1 min-w-0 flex-col">
+        <TabBar files={docs.tabs} activeFileId={active?.id} onSelect={open} onClose={docs.close}
+          showWhiteboard={board} onSelectWhiteboard={showBoard} />
+        {active?.conflict && <div className="conflict">
+          <span>{active.conflict.source} differs. Compare with your draft below.</span>
+          <button onClick={() => docs.edit(active.content, true)}>Keep mine</button>
+          <button onClick={() => docs.edit(active.conflict.content, true)}>Use incoming</button>
+        </div>}
+        {active?.deleted && <div className="conflict">Deleted on server. Download your draft before closing.</div>}
+        <div className="flex-1 min-h-0 relative overflow-hidden">
+          {board ? <Whiteboard socket={socket} roomId={room.id} /> :
+            active?.conflict ? <Comparison language={active.language} original={active.conflict.content} modified={active.content} /> :
+            active ? <EditorPanel key={active.id + active.name} file={active} onChange={docs.edit} socket={socket}
+              remoteCursors={cursors} comments={reviews.comments} onAddCommentClick={commentAt}
+              focusLine={focusLine} settings={settings} onSelection={setSelection} /> :
+            <div className="start-coding">
+              <div className="w-full max-w-xs">
+                <h1 className="text-2xl font-bold mb-2 truncate">{room.project_name}</h1>
+                <p className="text-brand-text2 mb-6">Open a file or start with the whiteboard.</p>
+                <button onClick={() => setPalette(true)}><Search />Quick open <kbd>Ctrl K</kbd></button>
+                <button onClick={() => { setFiles(true); if (small) setPanel(null); }}><FilePlus2 />Browse files <kbd>Ctrl B</kbd></button>
+                <button onClick={showBoard}><PenTool />Whiteboard</button>
+              </div>
+            </div>}
+        </div>
+        {terminal && executionEnabled && <Terminal output={output} onClose={() => setTerminal(false)} onRunWithInput={run}
+          onSendStdin={text => socket.emit('execute-stdin', { text })} onClear={() => setOutput(null)}
+          onKill={() => socket.emit('execute-kill')} socket={socket}
+          onDiagnoseError={text => { setErrorPrompt({ text }); choosePanel('ai'); }} />}
+      </div>
+      <aside className="room-side" hidden={!panel} aria-label="Collaboration">
+        {small && <button className="flex justify-end p-2 gap-1 text-xs" onClick={() => setPanel(null)}><X size={16} />Close</button>}
+        <div hidden={panel !== 'chat'} className="h-full min-h-0"><ChatPanel roomId={room.id} socket={socket} user={user} /></div>
+        {panel === 'review' && <ReviewPanel key={active?.id} activeFile={active} comments={reviews.comments}
+          onAddComment={reviews.add} onDeleteComment={reviews.remove} initialLine={reviewLine}
+          userId={user.id} isOwner={room.owner_id === user.id}
+          onSelectLine={lineNumber => { setFocusLine({ lineNumber }); if (small) setPanel(null); }} />}
+        {panel === 'history' && <VersionHistory key={active?.id} file={active} onRollback={docs.onRestore} />}
+        <div hidden={panel !== 'ai'} className="h-full min-h-0">
+          <AIPanel projectId={room.project_id} activeFile={active} selection={selection} errorPrompt={errorPrompt} />
+        </div>
+        {panel === 'dsa' && <DSAPanel activeFile={active} terminalOutput={output} onRunCode={run} executionEnabled={executionEnabled} />}
+        {panel === 'settings' && <SettingsPanel settings={settings} setSettings={setSettings} autoSave={docs.autoSave}
+          toggleAutoSave={docs.toggleAutoSave} executionEnabled={executionEnabled} />}
+        {panel === 'preview' && (active?.language === 'markdown'
+          ? <div className="p-4 overflow-auto"><Markdown text={active.content} /></div>
+          : <p className="p-4 text-sm text-brand-text2">Open a Markdown file (.md) to see its live preview.</p>)}
+      </aside>
+    </div>
+    <footer className="status">
+      {socket ? <span className="text-brand-success"><Check />Connected</span> : <span className="text-brand-warning"><CloudOff />Offline</span>}
+      {docs.storageFull && <span className="text-brand-warning">Draft storage full</span>}
+      {active && <>
+        <span className="ml-auto truncate">{active.language}</span>
+        <span role="status">{status}</span>
+        <button title="Download current file" onClick={() => download(active.name, active.content)}><Download /></button>
+      </>}
+    </footer>
+  </main>;
+}
+
+function AuthorizedRoom({ id, user }) {
+  const [room, setRoom] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    const key = 'invite:' + id;
+    const token = sessionStorage.getItem(key);
+    const url = '/api/rooms/' + id;
+    const request = token ? api.post(url + '/join', { token }) : api.get(url);
+    request.then(data => {
+      if (!active) return;
+      sessionStorage.removeItem(key);
+      setRoom(data.room);
+    }).catch(err => {
+      if (!active) return;
+      if (err.status === 403) sessionStorage.removeItem(key);
+      setError(err.message);
+    });
+    return () => { active = false; };
+  }, [id]);
+  if (error) return <main className="m-auto text-center p-6"><p role="alert">{error}</p><Link href="/dashboard">Back to dashboard</Link></main>;
+  if (!room) return <main className="m-auto">Loading workspace…</main>;
+  return <SocketProvider><Workspace room={room} user={user} /></SocketProvider>;
 }
 
 export default function RoomPage() {
-  return (
-    <SocketProvider>
-      <RoomContent />
-    </SocketProvider>
-  );
+  const { id } = useParams();
+  const { user, loading } = useAuth();
+  const router = useRouter();
+  const [prepared, setPrepared] = useState(null);
+  useEffect(() => {
+    const invite = new URLSearchParams(location.hash.slice(1)).get('invite');
+    if (invite) {
+      sessionStorage.setItem('invite:' + id, invite);
+      history.replaceState(history.state, '', location.pathname);
+    }
+    if (loading) return;
+    if (!user) {
+      const next = /^[a-f0-9-]{36}$/i.test(id) ? '?next=/room/' + id : '';
+      router.replace('/login' + next);
+      return;
+    }
+    queueMicrotask(() => setPrepared(id));
+  }, [id, loading, router, user]);
+  if (!user || prepared !== id) return <main className="m-auto">Loading workspace…</main>;
+  return <AuthorizedRoom key={user.id + id} id={id} user={user} />;
 }

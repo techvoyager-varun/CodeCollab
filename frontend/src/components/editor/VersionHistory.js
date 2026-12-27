@@ -1,92 +1,84 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import { api } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 
-export default function VersionHistory({ fileId, onRollback }) {
-  const [versions, setVersions] = useState([]);
-  const [loading, setLoading] = useState(false);
+const Comparison = dynamic(() => import('./EditorPanel').then(m => m.Comparison), { ssr: false });
+
+function CompareDialog({ version, file, onClose }) {
+  const ref = useRef(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+  return <dialog className="compare" ref={ref} onCancel={onClose} aria-label="Compare snapshot">
+    <div className="flex items-center gap-3 h-12 px-4">
+      <strong className="truncate flex-1">{version.label || 'Snapshot'} → {file.name}</strong>
+      <button onClick={onClose}>Close</button>
+    </div>
+    <div className="h-[calc(100%-3rem)]">
+      <Comparison original={version.content} modified={file.content} language={file.language} />
+    </div>
+  </dialog>;
+}
+
+export default function VersionHistory({ file, onRollback }) {
+  const [versions, setVersions] = useState(null);
+  const [selected, setSelected] = useState(null);
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [revision, reload] = useState(0);
   const toast = useToast();
+  const id = file?.id;
+  const path = '/api/history/' + id;
+  const dirty = file && (file.saved !== file.content || file.deleted || !!file.conflict);
 
   useEffect(() => {
-    if (!fileId) return;
-    setLoading(true);
-    api.get(`/api/history/${fileId}`)
-      .then(data => setVersions(data.versions))
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [fileId]);
+    if (!id) return;
+    let active = true;
+    api.get(path).then(data => { if (active) setVersions(data.versions); })
+      .catch(e => { if (active) { toast.error(e.message); setVersions([]); } });
+    return () => { active = false; };
+  }, [path, id, revision, toast]);
 
-  async function handleSnapshot() {
-    if (!fileId) return;
+  async function update(version) {
+    if (version && !confirm('Restore this snapshot? The current saved file will be backed up first.')) return;
+    setBusy(true);
     try {
-      const data = await api.post(`/api/history/${fileId}/snapshot`, { label: `Snapshot ${new Date().toLocaleTimeString()}` });
-      setVersions(prev => [data.version, ...prev]);
-      toast.success('Snapshot created');
-    } catch (err) {
-      toast.error(err.message);
-    }
+      if (version) {
+        const data = await api.post(path + '/rollback/' + version.id, { expectedUpdatedAt: file.updated_at });
+        onRollback(data.file);
+        toast.success('Snapshot restored');
+      } else {
+        await api.post(path + '/snapshot', { label: label.trim() || 'Snapshot', expectedUpdatedAt: file.updated_at });
+        setLabel('');
+        toast.success('Snapshot created');
+      }
+      reload(v => v + 1);
+    } catch (err) { toast.error(err.message); }
+    finally { setBusy(false); }
   }
 
-  async function handleRollback(versionId) {
-    if (!confirm('Rollback to this version? Current state will be saved as a snapshot.')) return;
-    try {
-      const data = await api.post(`/api/history/${fileId}/rollback/${versionId}`);
-      onRollback(data.file.content);
-      toast.success('Rolled back');
-      
-      const updated = await api.get(`/api/history/${fileId}`);
-      setVersions(updated.versions);
-    } catch (err) {
-      toast.error(err.message);
-    }
-  }
-
-  return (
-    <div className="flex-1 flex flex-col overflow-hidden">
-      <div className="h-8 px-3 flex items-center justify-between border-b border-brand-border shrink-0">
-        <span className="text-[10px] font-mono uppercase tracking-widest text-brand-text3">History</span>
-        <button
-          onClick={handleSnapshot}
-          disabled={!fileId}
-          className="text-[10px] font-mono disabled:opacity-30"
-          style={{ color: 'var(--accent)' }}
-        >
-          + Snapshot
-        </button>
-      </div>
-
-      <div className="flex-1 overflow-y-auto">
-        {!fileId ? (
-          <p className="text-xs text-brand-text3 text-center py-4">Open a file to see history</p>
-        ) : loading ? (
-          <div className="p-3 space-y-2">
-            {[1, 2, 3].map(i => <div key={i} className="skeleton h-10 w-full" />)}
-          </div>
-        ) : versions.length === 0 ? (
-          <p className="text-xs text-brand-text3 text-center py-4">No snapshots yet</p>
-        ) : (
-          <div className="divide-y divide-brand-border">
-            {versions.map(v => (
-              <div key={v.id} className="px-3 py-2 hover:bg-brand-surface1 transition-colors group">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium">{v.label || 'Snapshot'}</span>
-                  <button
-                    onClick={() => handleRollback(v.id)}
-                    className="text-[10px] font-mono opacity-0 group-hover:opacity-100 transition-opacity"
-                    style={{ color: 'var(--accent)' }}
-                  >
-                    Restore
-                  </button>
-                </div>
-                <div className="text-[10px] text-brand-text3 mt-0.5 font-mono">
-                  {v.creator_name} · {new Date(v.created_at).toLocaleString()}
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  if (!id) return <p className="p-4 text-sm">Open a file to see history.</p>;
+  return <div className="p-4 space-y-4 overflow-auto">
+    <h2 className="font-bold">Version history</h2>
+    <form className="space-y-2" onSubmit={e => { e.preventDefault(); update(); }}>
+      <input className="border border-brand-borderActive w-full text-xs p-2" placeholder="Snapshot name (optional)"
+        aria-label="Snapshot name" value={label} maxLength={100} onChange={e => setLabel(e.target.value)} />
+      <button disabled={dirty || busy} className="primary-action w-full">+ Snapshot</button>
+    </form>
+    {dirty && <p className="text-xs text-brand-warning">Save changes before creating or restoring a snapshot.</p>}
+    {!versions ? 'Loading…' : !versions.length ? <p className="text-brand-text3 text-sm">No snapshots yet.</p> :
+      versions.map(v => <div key={v.id} className="pt-3 border-t border-brand-border space-y-1">
+        <p className="break-words">{v.label || 'Snapshot'}</p>
+        <p className="text-xs text-brand-text2">{v.creator_name} · {new Date(v.created_at).toLocaleString()}</p>
+        <div className="flex gap-4 py-1 text-brand-accent text-xs">
+          <button onClick={() => setSelected(v)}>Compare</button>
+          <button disabled={dirty || busy} onClick={() => update(v)}>Restore</button>
+        </div>
+      </div>)}
+    {selected && <CompareDialog version={selected} file={file} onClose={() => setSelected(null)} />}
+  </div>;
 }

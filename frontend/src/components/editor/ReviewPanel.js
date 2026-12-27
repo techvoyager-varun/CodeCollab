@@ -1,130 +1,54 @@
 'use client';
 import { useState } from 'react';
 
-export default function ReviewPanel({ comments, onAddComment, onDeleteComment, activeFile, onSelectLine }) {
-  const [commentText, setCommentText] = useState('');
-  const [selectedLine, setSelectedLine] = useState('');
-  const [isAdding, setIsAdding] = useState(false);
+export default function ReviewPanel({ comments, onAddComment, onDeleteComment, activeFile, onSelectLine,
+  initialLine, userId, isOwner }) {
+  const [text, setText] = useState('');
+  const [line, setLine] = useState(initialLine?.lineNumber || '');
+  const [previous, setPrevious] = useState(initialLine);
+  const [busy, setBusy] = useState(false);
+  const [adding, setAdding] = useState(!!initialLine);
+  if (previous !== initialLine) {
+    setPrevious(initialLine);
+    setLine(initialLine?.lineNumber || '');
+    setAdding(!!initialLine);
+  }
+  if (!activeFile || activeFile.deleted) return <p className="p-4">Open a file to review it.</p>;
 
-  const handleSubmit = (e) => {
+  async function submit(e) {
     e.preventDefault();
-    if (!commentText.trim() || !selectedLine) return;
-    onAddComment(parseInt(selectedLine), commentText);
-    setCommentText('');
-    setSelectedLine('');
-    setIsAdding(false);
-  };
+    if (!text.trim() || !line || busy) return;
+    setBusy(true);
+    if (await onAddComment(Number(line), text)) {
+      setText('');
+      setLine('');
+      setAdding(false);
+    }
+    setBusy(false);
+  }
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' }}>
-      {}
-      <div className="h-8 px-3 flex items-center justify-between border-b border-brand-border shrink-0" style={{ backgroundColor: 'var(--surface-1)' }}>
-        <span className="text-[10px] font-mono uppercase tracking-widest text-brand-text3">Code Review</span>
-        <button
-          onClick={() => setIsAdding(!isAdding)}
-          className="text-[9px] font-mono border border-brand-border hover:border-brand-accent px-1.5 py-0.5 rounded-sm transition-colors cursor-pointer"
-        >
-          {isAdding ? 'Cancel' : '+ Comment'}
-        </button>
-      </div>
-
-      {}
-      {isAdding && (
-        <form onSubmit={handleSubmit} className="p-3 border-b border-brand-border space-y-2 shrink-0 bg-brand-surface2" style={{ backgroundColor: 'var(--surface-2)' }}>
-          <div>
-            <label className="block text-[10px] uppercase font-mono text-brand-text3 mb-1">Line Number</label>
-            <input
-              type="number"
-              min="1"
-              value={selectedLine}
-              onChange={(e) => setSelectedLine(e.target.value)}
-              placeholder="e.g. 12"
-              required
-              className="w-full px-2 py-1 text-xs border border-brand-border text-brand-text1 placeholder:text-brand-text3 focus:outline-none"
-              style={{ backgroundColor: 'var(--base)' }}
-            />
-          </div>
-          <div>
-            <label className="block text-[10px] uppercase font-mono text-brand-text3 mb-1">Comment</label>
-            <textarea
-              rows="3"
-              value={commentText}
-              onChange={(e) => setCommentText(e.target.value)}
-              placeholder="Type your feedback here..."
-              required
-              className="w-full px-2 py-1 text-xs border border-brand-border text-brand-text1 placeholder:text-brand-text3 focus:outline-none resize-none"
-              style={{ backgroundColor: 'var(--base)' }}
-            />
-          </div>
-          <button
-            type="submit"
-            className="w-full py-1 text-xs font-medium cursor-pointer"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-          >
-            Save Comment
-          </button>
-        </form>
-      )}
-
-      {}
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-        <div
-          style={{
-            position: 'absolute',
-            top: 0,
-            left: 0,
-            right: 0,
-            bottom: 0,
-            overflowY: 'auto',
-            padding: '12px',
-          }}
-        >
-          {!activeFile ? (
-            <div className="text-center text-xs text-brand-text3 py-8">
-              Open a file to view review comments.
-            </div>
-          ) : comments.length === 0 ? (
-            <div className="text-center text-xs text-brand-text3 py-8">
-              No comments yet.<br />
-              <span className="text-[10px] mt-1 block">Click a line number in the editor or click "+ Comment" above to add one.</span>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {comments.map((c) => (
-                <div
-                  key={c.id}
-                  className="border border-brand-border bg-brand-surface1 p-2 rounded-sm text-xs hover:border-brand-accent transition-colors"
-                  style={{ backgroundColor: 'var(--surface-1)' }}
-                >
-                  {}
-                  <div className="flex items-center justify-between border-b border-brand-border pb-1 mb-1">
-                    <span
-                      onClick={() => onSelectLine && onSelectLine(c.line_number)}
-                      className="font-mono font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--accent)' }}
-                      title="Jump to line in editor"
-                    >
-                      Line {c.line_number}
-                    </span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[10px] text-brand-text3 font-mono">by {c.username}</span>
-                      <button
-                        onClick={() => onDeleteComment(c.id)}
-                        className="text-[10px] hover:text-brand-error transition-colors cursor-pointer"
-                        title="Resolve / Delete comment"
-                      >
-                        Resolve
-                      </button>
-                    </div>
-                  </div>
-                  {}
-                  <p className="text-brand-text2 font-mono text-[11px] leading-normal whitespace-pre-wrap">{c.comment}</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
+  return <section className="p-4 overflow-auto space-y-4">
+    <div className="flex justify-between items-center">
+      <h2 className="font-bold">Code review</h2>
+      <button className="text-brand-accent" onClick={() => setAdding(!adding)}>{adding ? 'Cancel' : '+ Comment'}</button>
     </div>
-  );
+    {adding && <form onSubmit={submit} className="space-y-2">
+      <label className="flex gap-3 items-center">Line
+        <input type="number" min="1" max={activeFile.content.split('\n').length} required value={line}
+          onChange={e => setLine(e.target.value)} className="border border-brand-borderActive w-24 px-2 py-1" />
+      </label>
+      <textarea aria-label="Comment" autoFocus className="w-full border border-brand-borderActive p-2" rows="4"
+        value={text} onChange={e => setText(e.target.value)} maxLength={4000} placeholder="Leave feedback…" required />
+      <button disabled={busy || !text.trim()} className="primary-action w-full">Save comment</button>
+    </form>}
+    {!comments.length && <p className="text-sm text-brand-text2">Click a line number to start a review.</p>}
+    {comments.map(c => <div className="p-3 bg-brand-surface1 space-y-2" key={c.id}>
+      <div className="flex items-center gap-2 text-xs">
+        <button className="text-brand-accent" onClick={() => onSelectLine(c.line_number)}>Line {c.line_number}</button>
+        <span className="text-brand-text3 truncate">{c.username}</span>
+        {(isOwner || c.user_id === userId) && <button className="ml-auto" onClick={() => onDeleteComment(c.id)}>Resolve</button>}
+      </div>
+      <p className="whitespace-pre-wrap break-words">{c.comment}</p>
+    </div>)}
+  </section>;
 }

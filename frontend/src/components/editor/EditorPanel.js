@@ -1,220 +1,78 @@
 'use client';
-import { useRef, useEffect, useCallback } from 'react';
-import Editor from '@monaco-editor/react';
+import { useEffect, useState } from 'react';
+import Editor, { loader, DiffEditor } from '@monaco-editor/react';
 import { useTheme } from '@/contexts/ThemeContext';
 
-export default function EditorPanel({
-  file,
-  onSave,
-  onChange,
-  socket,
-  roomId,
-  remoteCursors,
-  comments = [],
-  onAddCommentClick,
-  focusLine
-}) {
-  const editorRef = useRef(null);
-  const monacoRef = useRef(null);
-  const isRemoteChange = useRef(false);
-  const decorationsRef = useRef([]);
-  const commentDecorationsRef = useRef([]);
+loader.config({ paths: { vs: '/monaco/vs' } });
+
+export function Comparison({ language, original, modified }) {
   const { theme } = useTheme();
+  return <DiffEditor height="100%" language={language} theme={theme === 'dark' ? 'vs-dark' : 'vs'}
+    original={original} modified={modified}
+    options={{ readOnly: true, renderSideBySide: false, automaticLayout: true, minimap: { enabled: false } }} />;
+}
 
-  
-  const socketRef = useRef(socket);
-  const fileRef = useRef(file);
-  const roomIdRef = useRef(roomId);
-  const onSaveRef = useRef(onSave);
-  const onChangeRef = useRef(onChange);
-  const onAddCommentClickRef = useRef(onAddCommentClick);
+export default function EditorPanel({ file, onChange, socket, remoteCursors, comments, onAddCommentClick,
+  focusLine, settings, onSelection }) {
+  const { theme } = useTheme();
+  const [instance, setInstance] = useState(null);
 
-  useEffect(() => { socketRef.current = socket; }, [socket]);
-  useEffect(() => { fileRef.current = file; }, [file]);
-  useEffect(() => { roomIdRef.current = roomId; }, [roomId]);
-  useEffect(() => { onSaveRef.current = onSave; }, [onSave]);
-  useEffect(() => { onChangeRef.current = onChange; }, [onChange]);
-  useEffect(() => { onAddCommentClickRef.current = onAddCommentClick; }, [onAddCommentClick]);
-
-  
   useEffect(() => {
-    if (focusLine && editorRef.current) {
-      editorRef.current.revealLineInCenter(focusLine.lineNumber);
-      editorRef.current.setPosition({ lineNumber: focusLine.lineNumber, column: 1 });
-      editorRef.current.focus();
-    }
-  }, [focusLine]);
-
-  function handleMount(editor, monaco) {
-    editorRef.current = editor;
-    monacoRef.current = monaco;
-
-    
-    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => {
-      onSaveRef.current(editor.getValue());
-    });
-
-    
-    editor.onDidChangeCursorPosition((e) => {
-      const s = socketRef.current;
-      const rid = roomIdRef.current;
-      const f = fileRef.current;
-      if (s && rid && f) {
-        s.emit('cursor-move', {
-          fileId: f.id,
-          position: { lineNumber: e.position.lineNumber, column: e.position.column },
-          selection: editor.getSelection()
-        });
+    if (!instance) return;
+    const { editor, monaco } = instance;
+    const mouse = editor.onMouseDown(({ target }) => {
+      const types = monaco.editor.MouseTargetType;
+      if (target.position && [types.GUTTER_GLYPH_MARGIN, types.GUTTER_LINE_NUMBERS].includes(target.type)) {
+        onAddCommentClick(target.position.lineNumber);
       }
     });
-
-    
-    editor.onDidChangeModelContent((e) => {
-      if (isRemoteChange.current) return;
-      const content = editor.getValue();
-      onChangeRef.current(content);
-      const s = socketRef.current;
-      const rid = roomIdRef.current;
-      const f = fileRef.current;
-      if (s && rid && f) {
-        s.emit('code-change', {
-          fileId: f.id,
-          changes: e.changes.map(c => ({
-            range: {
-              startLineNumber: c.range.startLineNumber,
-              startColumn: c.range.startColumn,
-              endLineNumber: c.range.endLineNumber,
-              endColumn: c.range.endColumn,
-            },
-            text: c.text,
-          })),
-          version: editor.getModel().getVersionId()
-        });
-      }
-    });
-
-    
-    editor.onMouseDown((e) => {
-      
-      const targetType = e.target.type;
-      if (targetType === 3 || targetType === 2) {
-        const line = e.target.position.lineNumber;
-        if (onAddCommentClickRef.current) {
-          onAddCommentClickRef.current(line);
-        }
-      }
-    });
-  }
-
-  
-  useEffect(() => {
-    if (!socket) return;
-
-    function handleRemoteChange({ fileId, changes }) {
-      if (fileId !== file?.id || !editorRef.current || !monacoRef.current) return;
-      isRemoteChange.current = true;
-      const editor = editorRef.current;
-      const monaco = monacoRef.current;
+    const cursor = editor.onDidChangeCursorSelection(({ selection }) => {
       const model = editor.getModel();
-      if (model && changes) {
-        const edits = changes.map(c => ({
-          range: new monaco.Range(
-            c.range.startLineNumber,
-            c.range.startColumn,
-            c.range.endLineNumber,
-            c.range.endColumn
-          ),
-          text: c.text
-        }));
-        model.pushEditOperations([], edits, () => null);
-      }
-      isRemoteChange.current = false;
-    }
+      if (!model) return;
+      onSelection(model.getValueInRange(selection));
+      socket?.volatile.emit('cursor-move', { fileId: file.id, position: editor.getPosition(), selection });
+    });
+    return () => { mouse.dispose(); cursor.dispose(); };
+  }, [instance, socket, file.id, onAddCommentClick, onSelection]);
 
-    socket.on('code-change', handleRemoteChange);
-    return () => socket.off('code-change', handleRemoteChange);
-  }, [socket, file?.id]);
-
-  
   useEffect(() => {
-    if (!editorRef.current || !monacoRef.current) return;
-    const editor = editorRef.current;
-    const monaco = monacoRef.current;
+    if (!instance || !focusLine) return;
+    instance.editor.revealLineInCenter(focusLine.lineNumber);
+    instance.editor.setPosition({ lineNumber: focusLine.lineNumber, column: 1 });
+    instance.editor.focus();
+  }, [focusLine, instance]);
 
-    const newDecorations = [];
-    for (const [cursor] of Object.entries(remoteCursors || {})) {
-      if (cursor.fileId !== file?.id) continue;
-      newDecorations.push({
-        range: new monaco.Range(cursor.position.lineNumber, cursor.position.column, cursor.position.lineNumber, cursor.position.column + 1),
-        options: {
-          className: `remote-cursor`,
-          beforeContentClassName: `remote-cursor-line`,
-          hoverMessage: { value: cursor.username },
-          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
-        }
-      });
-    }
-
-    decorationsRef.current = editor.deltaDecorations(decorationsRef.current, newDecorations);
-  }, [remoteCursors, file?.id]);
-
-  
   useEffect(() => {
-    if (!editorRef.current || !monacoRef.current) return;
-    const editor = editorRef.current;
-    const monaco = monacoRef.current;
-
-    const newDecorations = (comments || []).map(c => ({
+    if (!instance) return;
+    const { editor, monaco } = instance;
+    const marks = comments.map(c => ({
       range: new monaco.Range(c.line_number, 1, c.line_number, 1),
-      options: {
-        isWholeLine: false,
-        glyphMarginClassName: 'comment-glyph',
-        glyphMarginHoverMessage: { value: `Review Comment:\n**${c.username}**: ${c.comment}` }
-      }
+      options: { glyphMarginClassName: 'comment-glyph', glyphMarginHoverMessage: { value: c.username + ': ' + c.comment } },
     }));
+    for (const cursor of Object.values(remoteCursors)) {
+      if (cursor.fileId !== file.id) continue;
+      const { lineNumber, column } = cursor.position;
+      marks.push({
+        range: new monaco.Range(lineNumber, column, lineNumber, column),
+        options: { beforeContentClassName: 'remote-cursor-line', hoverMessage: { value: cursor.username } },
+      });
+      if (cursor.selection) marks.push({ range: cursor.selection, options: { className: 'remote-selection' } });
+    }
+    const decorations = editor.createDecorationsCollection(marks);
+    return () => decorations.clear();
+  }, [instance, remoteCursors, comments, file.id]);
 
-    commentDecorationsRef.current = editor.deltaDecorations(commentDecorationsRef.current, newDecorations);
-  }, [comments, file?.id]);
-
-  return (
-    <div className="h-full w-full">
-      <Editor
-        key={file?.id}
-        path={file?.name || 'untitled'}
-        height="100%"
-        language={file?.language || 'javascript'}
-        defaultValue={file?.content || ''}
-        theme={theme === 'dark' ? 'vs-dark' : 'vs'}
-        onMount={handleMount}
-        options={{
-          fontSize: 14,
-          fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-          fontLigatures: true,
-          minimap: { enabled: true, scale: 1 },
-          wordWrap: 'on',
-          lineNumbers: 'on',
-          glyphMargin: true, 
-          tabSize: 2,
-          insertSpaces: true,
-          automaticLayout: true,
-          scrollBeyondLastLine: false,
-          padding: { top: 8 },
-          cursorBlinking: 'smooth',
-          cursorSmoothCaretAnimation: 'on',
-          smoothScrolling: true,
-          renderLineHighlight: 'line',
-          bracketPairColorization: { enabled: true },
-          guides: { bracketPairs: true },
-          suggest: { showKeywords: true, showSnippets: true },
-          quickSuggestions: true,
-          parameterHints: { enabled: true },
-          folding: true,
-          foldingStrategy: 'indentation',
-          links: true,
-          colorDecorators: true,
-          roundedSelection: false,
-        }}
-      />
-    </div>
-  );
+  return <Editor
+    path={'file:///' + file.id + '/' + file.name}
+    height="100%" language={file.language} value={file.content}
+    theme={theme === 'dark' ? 'vs-dark' : 'vs'}
+    onChange={text => onChange(text ?? '')}
+    onMount={(editor, monaco) => setInstance({ editor, monaco })}
+    options={{
+      fontSize: settings.fontSize, fontFamily: "'JetBrains Mono Variable', monospace",
+      minimap: { enabled: settings.minimap }, wordWrap: settings.wrap ? 'on' : 'off',
+      tabSize: settings.tabSize, detectIndentation: false, insertSpaces: true, glyphMargin: true,
+      automaticLayout: true, scrollBeyondLastLine: false, padding: { top: 12 },
+      ariaLabel: 'Editing ' + file.name, fixedOverflowWidgets: true,
+    }} />;
 }

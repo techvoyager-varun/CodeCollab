@@ -51,6 +51,7 @@ function setupSocketHandlers(io) {
     let room;
     let joinAttempt = 0;
     let shellAttempt = 0;
+    let runAttempt = 0;
     let shell, execution;
 
     function sendPresence() {
@@ -68,6 +69,7 @@ function setupSocketHandlers(io) {
     function leave() {
       joinAttempt++;
       shellAttempt++;
+      runAttempt++;
       if (!room) return;
       execution?.stop();
       shell?.stop();
@@ -248,7 +250,10 @@ function setupSocketHandlers(io) {
     });
 
     socket.on('execute-start', data => {
-      const emit = event => socket.emit('execute-output', event);
+      const attempt = ++runAttempt;
+      const emit = event => {
+        if (attempt === runAttempt) socket.emit('execute-output', event);
+      };
       if (!room || !executionEnabled) {
         emit({ type: 'stderr', data: !room ? 'Join a room first.' : DISABLED_MESSAGE });
         emit({ type: 'exit', exitCode: 1, executionTime: 0 });
@@ -258,6 +263,7 @@ function setupSocketHandlers(io) {
       execution = startExecution(data?.language, data?.code, emit);
     });
     socket.on('execute-stdin', data => execution?.input(data?.text));
+    socket.on('execute-eof', () => execution?.end());
     socket.on('execute-kill', () => execution?.stop());
 
     socket.on('terminal-init', async () => {
@@ -268,8 +274,11 @@ function setupSocketHandlers(io) {
       try {
         const files = await File.findByProject(room.projectId);
         if (attempt !== shellAttempt) return;
-        shell = startShell(files, output);
+        shell = startShell(files, output, () => {
+          if (attempt === shellAttempt) socket.emit('terminal-ready', false);
+        });
         output('Loaded saved project files. Restart the shell to refresh.\r\n');
+        socket.emit('terminal-ready', true);
       } catch {
         if (attempt === shellAttempt) output('Could not load the project shell.\r\n');
       }

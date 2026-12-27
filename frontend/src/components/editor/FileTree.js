@@ -1,129 +1,112 @@
 'use client';
 import { useState } from 'react';
+import { ChevronDown, ChevronRight, FileCode2, FilePlus2, Folder, FolderPlus, Pencil, Trash2, Upload, Download, Check, X } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useToast } from '@/contexts/ToastContext';
 
-export default function FileTree({ files, activeFileId, projectId, onOpenFile, onFilesChange, socket }) {
+export default function FileTree({ files, activeFileId, projectId, onOpenFile, refresh, onExport, exporting }) {
   const [expanded, setExpanded] = useState({});
-  const [creating, setCreating] = useState(null); 
-  const [newName, setNewName] = useState('');
+  const [form, setForm] = useState(null);
+  const [busy, setBusy] = useState(false);
   const toast = useToast();
 
-  function buildTree(items, parentId = null) {
-    return items
-      .filter(f => f.parent_id === parentId)
-      .sort((a, b) => {
-        if (a.type !== b.type) return a.type === 'folder' ? -1 : 1;
-        return a.name.localeCompare(b.name);
-      });
+  function start(parent, type, target) {
+    if (parent) setExpanded(prev => ({ ...prev, [parent.id]: true }));
+    setForm({ parent, type, target, name: target?.name || '' });
   }
-
-  function toggleExpand(id) {
-    setExpanded(prev => ({ ...prev, [id]: !prev[id] }));
-  }
-
-  async function handleCreate(e) {
+  async function submit(e) {
     e.preventDefault();
-    if (!newName.trim()) return;
+    if (busy || !form.name.trim()) return;
+    const { target, type, name, parent } = form;
+    setBusy(true);
     try {
-      const data = await api.post('/api/files', {
-        name: newName,
-        path: `/${newName}`,
-        projectId,
-        type: creating.type,
-        parentId: creating.parentId
-      });
-      onFilesChange(prev => [...prev, data.file]);
-      if (socket) socket.emit('file-tree-change', { action: 'create', file: data.file });
-      setCreating(null);
-      setNewName('');
-      if (data.file.type === 'file') onOpenFile(data.file.id);
-    } catch (err) {
-      toast.error(err.message);
-    }
+      const { file } = target
+        ? await api.put('/api/files/' + target.id + '/rename', { name })
+        : await api.post('/api/files', { projectId, name, type, parentId: parent?.id });
+      setForm(null);
+      await refresh();
+      if (type === 'file' && !target) onOpenFile(file.id);
+    } catch (err) { toast.error(err.message); }
+    finally { setBusy(false); }
   }
-
-  async function handleDelete(fileId, e) {
-    e.stopPropagation();
-    if (!confirm('Delete this file?')) return;
+  async function upload(e) {
+    const selection = Array.from(e.target.files);
+    e.target.value = '';
+    setBusy(true);
     try {
-      await api.delete(`/api/files/${fileId}`);
-      onFilesChange(prev => prev.filter(f => f.id !== fileId));
-      if (socket) socket.emit('file-tree-change', { action: 'delete', file: { id: fileId } });
-      toast.success('Deleted');
-    } catch (err) {
-      toast.error(err.message);
-    }
+      for (const file of selection) {
+        if (file.size > 1048576) throw new Error(file.name + ' exceeds 1 MiB.');
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer());
+        await api.post('/api/files', { name: file.name, projectId, content });
+      }
+      toast.success('Import complete');
+    } catch (err) { toast.error(err.message); }
+    finally { setBusy(false); refresh().catch(e => toast.error(e.message)); }
   }
-
-  function renderItems(parentId = null, depth = 0) {
-    const items = buildTree(files, parentId);
-    return items.map(item => (
-      <div key={item.id}>
-        <div
-          className={`flex items-center gap-1 px-2 py-1 cursor-pointer text-xs hover:bg-brand-surface2 transition-colors group
-            ${activeFileId === item.id ? 'bg-brand-surface2 text-brand-text1' : 'text-brand-text2'}`}
-          style={{ paddingLeft: `${8 + depth * 12}px` }}
-          onClick={() => item.type === 'folder' ? toggleExpand(item.id) : onOpenFile(item.id)}
-        >
-          <span className="shrink-0 w-4 text-center text-brand-text3">
-            {item.type === 'folder' ? (expanded[item.id] ? '▾' : '▸') : ''}
-          </span>
-          <span className="shrink-0 w-4 text-center" style={{ color: item.type === 'folder' ? 'var(--accent)' : 'var(--cyan)' }}>
-            {item.type === 'folder' ? '▤' : '◇'}
-          </span>
-          <span className="truncate flex-1 font-mono">{item.name}</span>
-          <button
-            onClick={(e) => handleDelete(item.id, e)}
-            className="opacity-0 group-hover:opacity-100 text-brand-text3 hover:text-brand-error shrink-0"
-          >
-            ×
-          </button>
-        </div>
-        {item.type === 'folder' && expanded[item.id] && renderItems(item.id, depth + 1)}
-      </div>
-    ));
+  async function remove(item) {
+    if (!confirm('Permanently delete ' + item.name + (item.type === 'folder' ? ' and all its contents?' : '?'))) return;
+    try {
+      await api.delete('/api/files/' + item.id);
+      await refresh();
+    } catch (err) { toast.error(err.message); }
   }
-
-  return (
-    <div className="flex-1 flex flex-col overflow-hidden">
-      <div className="h-8 px-3 flex items-center justify-between border-b border-brand-border shrink-0">
-        <span className="text-[10px] font-mono uppercase tracking-widest text-brand-text3">Files</span>
-        <div className="flex gap-1">
-          <button
-            onClick={() => setCreating({ parentId: null, type: 'file' })}
-            className="text-xs text-brand-text3 hover:text-brand-text1 px-1"
-            title="New file"
-          >+◇</button>
-          <button
-            onClick={() => setCreating({ parentId: null, type: 'folder' })}
-            className="text-xs text-brand-text3 hover:text-brand-text1 px-1"
-            title="New folder"
-          >+▤</button>
-        </div>
-      </div>
-
-      <div className="flex-1 overflow-y-auto py-1">
-        {creating && (
-          <form onSubmit={handleCreate} className="px-2 py-1">
-            <input
-              value={newName}
-              onChange={e => setNewName(e.target.value)}
-              placeholder={creating.type === 'folder' ? 'Folder name' : 'filename.js'}
-              autoFocus
-              onBlur={() => { setCreating(null); setNewName(''); }}
-              className="w-full px-2 py-1 bg-brand-surface2 border border-brand-borderActive text-xs text-brand-text1 font-mono focus:outline-none"
-            />
-          </form>
-        )}
-        {files.length === 0 && !creating ? (
-          <div className="px-3 py-4 text-xs text-brand-text3 text-center">
-            No files yet
+  function controls(parent) {
+    const suffix = parent ? ' in ' + parent.name : '';
+    return <>
+      <button title={'New file' + suffix} onClick={() => start(parent, 'file')}><FilePlus2 /></button>
+      <button title={'New folder' + suffix} onClick={() => start(parent, 'folder')}><FolderPlus /></button>
+    </>;
+  }
+  function items(parent = null, depth = 0) {
+    return files.filter(f => f.parent_id === (parent?.id ?? null))
+      .sort((a, b) => b.type.localeCompare(a.type) || a.name.localeCompare(b.name))
+      .map(file => {
+        const folder = file.type === 'folder';
+        const Arrow = expanded[file.id] ? ChevronDown : ChevronRight;
+        return <div key={file.id}>
+          <div className={'tree-row group ' + (activeFileId === file.id ? 'selected' : '')}
+            style={{ paddingLeft: 6 + Math.min(depth, 6) * 12 }}>
+            <button className="grow min-w-0 text-left" title={file.path}
+              aria-expanded={folder ? !!expanded[file.id] : undefined}
+              onClick={() => folder ? setExpanded(p => ({ ...p, [file.id]: !p[file.id] })) : onOpenFile(file.id)}>
+              {folder ? <><Arrow /><Folder className="text-brand-accent" /></> : <FileCode2 className="text-brand-cyan ml-4" />}
+              <span className="truncate">{file.name}</span>
+            </button>
+            <div className="tree-actions">
+              {folder && controls(file)}
+              <button title={'Rename ' + file.name} onClick={() => start(parent, file.type, file)}><Pencil /></button>
+              <button title={'Delete ' + file.name} onClick={() => remove(file)}><Trash2 /></button>
+            </div>
           </div>
-        ) : (
-          renderItems()
-        )}
-      </div>
+          {folder && expanded[file.id] && items(file, depth + 1)}
+        </div>;
+      });
+  }
+  return <div className="explorer flex-1 min-h-0 flex flex-col">
+    <div className="flex items-center gap-1 border-b border-brand-border h-10 px-2">
+      <h2 className="uppercase tracking-widest text-[11px] grow pl-1">Files</h2>
+      {controls(null)}
+      <label title="Import text files" className="relative cursor-pointer focus-within:outline">
+        <Upload /><input className="sr-only" aria-label="Import text files" type="file" multiple disabled={busy} onChange={upload} />
+      </label>
+      <button disabled={exporting || !files.length} title="Download project ZIP" onClick={onExport}><Download /></button>
     </div>
-  );
+    {form && <form className="p-2 border-b border-brand-border" onSubmit={submit}>
+      <label className="block mb-1 text-xs text-brand-text2" htmlFor="entry-name">
+        {form.target ? 'Rename' : 'New'} {form.type} {form.parent && 'in ' + form.parent.name}
+      </label>
+      <div className="flex gap-1">
+        <input id="entry-name" key={form.target?.id || form.type} autoFocus required maxLength={255}
+          className="px-2 py-1 text-xs min-w-0 flex-1 font-mono bg-brand-base border border-brand-borderActive"
+          placeholder={form.type === 'file' ? 'filename.js' : 'Folder name'}
+          onKeyDown={e => { if (e.key === 'Escape') setForm(null); }}
+          value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} />
+        <button disabled={busy} title="Confirm"><Check /></button>
+        <button type="button" title="Cancel" onClick={() => setForm(null)}><X /></button>
+      </div>
+    </form>}
+    <div className="overflow-auto py-1 flex-1">
+      {files.length ? items() : <p className="p-4 text-xs text-brand-text2">Create a file or import text files to get started.</p>}
+    </div>
+  </div>;
 }

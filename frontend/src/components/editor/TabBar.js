@@ -1,38 +1,17 @@
 'use client';
+import { PenTool, X } from 'lucide-react';
 
 export default function TabBar({ files, activeFileId, onSelect, onClose, showWhiteboard, onSelectWhiteboard }) {
-  return (
-    <div className="h-8 flex items-center bg-brand-surface1 border-b border-brand-border overflow-x-auto shrink-0" style={{ backgroundColor: 'var(--surface-1)' }}>
-      {}
-      <div
-        className={`flex items-center gap-1.5 px-3 h-full border-r border-brand-border cursor-pointer text-xs shrink-0 transition-colors
-          ${showWhiteboard ? 'bg-brand-base text-brand-text1' : 'text-brand-text3 hover:text-brand-text2 hover:bg-brand-surface2'}`}
-        style={showWhiteboard ? { borderBottom: '1px solid var(--accent)' } : {}}
-        onClick={onSelectWhiteboard}
-      >
-        <span className="font-semibold">🎨 Whiteboard</span>
+  return <div className="file-tabs">
+    <button aria-pressed={showWhiteboard} onClick={onSelectWhiteboard}><PenTool size={14} />Whiteboard</button>
+    {files.map(file => (
+      <div key={file.id} className="flex shrink-0" data-selected={!showWhiteboard && activeFileId === file.id}>
+        <button onClick={() => onSelect(file.id)} title={file.path} aria-pressed={!showWhiteboard && activeFileId === file.id}>
+          {file.name}
+          {file.content !== file.saved && <span aria-label="Unsaved" className="text-brand-accent">●</span>}
+        </button>
+        <button onClick={() => onClose(file)} aria-label={'Close ' + file.name}><X size={14} /></button>
       </div>
-
-      {}
-      {files && files.map(file => (
-        <div
-          key={file.id}
-          className={`flex items-center gap-1.5 px-3 h-full border-r border-brand-border cursor-pointer text-xs shrink-0 transition-colors
-            ${(!showWhiteboard && activeFileId === file.id) ? 'bg-brand-base text-brand-text1' : 'text-brand-text3 hover:text-brand-text2 hover:bg-brand-surface2'}`}
-          style={(!showWhiteboard && activeFileId === file.id) ? { borderBottom: '1px solid var(--accent)' } : {}}
-          onClick={() => {
-            if (onSelect) onSelect(file.id);
-          }}
-        >
-          <span className="font-mono">{file.name}</span>
-          <button
-            onClick={(e) => { e.stopPropagation(); onClose(file.id); }}
-            className="text-brand-text3 hover:text-brand-text1 ml-1"
-          >
-            ×
-          </button>
-        </div>
-      ))}
-    </div>
-  );
+    ))}
+  </div>;
 }
