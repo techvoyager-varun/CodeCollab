@@ -11,7 +11,7 @@ export default defineConfig({
   expect: { timeout: 12000 },
   workers: 2,
   use: {
-    baseURL, channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
+    baseURL, actionTimeout: 20000, channel: process.env.PLAYWRIGHT_CHANNEL || undefined,
     screenshot: 'only-on-failure', trace: 'retain-on-failure',
   },
   webServer: [
