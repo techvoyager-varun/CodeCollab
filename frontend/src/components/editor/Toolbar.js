@@ -1,8 +1,8 @@
 'use client';
-import { Save, Play, PanelLeft, PanelRight, Terminal, MessageSquare, Sparkles, MessagesSquare, History, FlaskConical, BookOpenText, Settings2 } from 'lucide-react';
+import { Search, Save, Play, PanelLeft, PanelRight, Terminal, MessageSquare, Sparkles, MessagesSquare, History, FlaskConical, BookOpenText, Settings2 } from 'lucide-react';
 
 export const panels = [
-  ['chat', 'Chat', MessageSquare], ['ai', 'AI', Sparkles], ['review', 'Review', MessagesSquare],
+  ['chat', 'Chat', MessageSquare], ['search', 'Search', Search], ['ai', 'AI', Sparkles], ['review', 'Review', MessagesSquare],
   ['history', 'History', History], ['preview', 'Preview', BookOpenText], ['dsa', 'DSA', FlaskConical],
   ['settings', 'Settings', Settings2],
 ];

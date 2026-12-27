@@ -39,6 +39,12 @@ router.get('/tree/:projectId', route(async (req, res) => {
   res.json({ files: await File.getTree(projectId) });
 }));
 
+router.get('/search/:projectId', route(async (req, res) => {
+  const projectId = await memberProject(req.params.projectId, req.user.id);
+  const query = text(120).parse(req.query.q);
+  res.json({ results: await File.search(projectId, query) });
+}));
+
 router.get('/:id/content', route(async (req, res) => {
   res.json({ file: await memberFile(req.params.id, req.user.id) });
 }));

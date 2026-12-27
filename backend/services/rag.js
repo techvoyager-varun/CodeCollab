@@ -32,14 +32,16 @@ function chunkText(text, chunkSize = 500, overlap = 50) {
 
 async function generateEmbedding(text) {
   try {
+    if (!process.env.GEMINI_EMBEDDING_MODEL) return null;
     const client = getAI();
     const response = await client.models.embedContent({
-      model: 'text-embedding-004',
+      model: process.env.GEMINI_EMBEDDING_MODEL,
+      config: { outputDimensionality: 768 },
       contents: text
     });
-    return response.embedding.values;
+    return response.embeddings?.[0]?.values ?? null;
   } catch (err) {
-    console.error('[RAG] Embedding generation failed:', err.message);
+    console.warn('[RAG] Embeddings unavailable, using text search.');
     return null;
   }
 }
@@ -125,6 +127,29 @@ async function searchSimilar(embedding, projectId, topK = 5) {
 }
 
 
+// Rank saved files locally when there is no vector index. Limit the excerpts
+// sent to the provider and show paths so similarly named files stay distinct.
+function relevantExcerpts(files, question) {
+  const terms = [...new Set(question.toLowerCase().match(/[a-z0-9_]{3,}/g))].slice(0, 16);
+  return files.filter(file => file.content?.trim()).map(file => {
+    const path = file.path || file.name;
+    const source = file.content.toLowerCase();
+    let score = 0;
+    let start = source.length;
+    for (const term of terms) {
+      if (path.toLowerCase().includes(term)) score += 3;
+      const index = source.indexOf(term);
+      if (index >= 0) {
+        score++;
+        start = Math.min(start, index);
+      }
+    }
+    const from = start === source.length ? 0 : Math.max(0, start - 300);
+    return { path, score, excerpt: file.content.slice(from, from + 1600) };
+  }).sort((a, b) => b.score - a.score || a.path.localeCompare(b.path))
+    .slice(0, 5).map(hit => '// File: ' + hit.path + '\n' + hit.excerpt).join('\n\n---\n\n');
+}
+
 async function queryWithContext(question, projectId) {
   
   const questionEmbedding = await generateEmbedding(question);
@@ -143,10 +168,7 @@ async function queryWithContext(question, projectId) {
   
   if (!context) {
     const files = await File.findByProject(projectId);
-    context = files
-      .slice(0, 5)
-      .map(f => `// File: ${f.name}\n${f.content.slice(0, 500)}`)
-      .join('\n\n---\n\n');
+    context = relevantExcerpts(files, question);
   }
 
   
@@ -155,4 +177,4 @@ async function queryWithContext(question, projectId) {
   return answer;
 }
 
-module.exports = { chunkText, generateEmbedding, storeEmbedding, indexFile, indexProject, searchSimilar, queryWithContext };
+module.exports = { relevantExcerpts, chunkText, generateEmbedding, storeEmbedding, indexFile, indexProject, searchSimilar, queryWithContext };

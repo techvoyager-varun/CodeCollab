@@ -18,7 +18,7 @@ export function openDocument(file, draft) {
 export function changeDocument(doc, action) {
   switch (action.type) {
     case 'edit':
-      return { ...doc, content: action.content, local: action.content !== doc.saved };
+      return { ...doc, content: action.content, saveFailed: false, local: action.content !== doc.saved };
     case 'remote': {
       const { content, baseUpdatedAt, version } = action.edit;
       if (doc.deleted || baseUpdatedAt !== doc.updated_at || content === doc.content) return doc;
@@ -30,18 +30,18 @@ export function changeDocument(doc, action) {
     case 'resolve':
       return { ...doc, content: action.content, conflict: null, local: action.content !== doc.saved };
     case 'saving':
-      return { ...doc, pending: doc.content };
+      return { ...doc, pending: doc.content, saveFailed: false };
     case 'failed':
-      return { ...doc, pending: undefined };
+      return { ...doc, pending: undefined, saveFailed: true };
     case 'saved': {
       const { content, updated_at } = action.file;
       if (updated_at < doc.updated_at) return doc;
-      if (updated_at === doc.updated_at && content === doc.saved && !action.confirmed) return doc;
+      if (updated_at === doc.updated_at && content === doc.saved) return doc;
       const ownSave = doc.pending === content;
       // Edits made while a save was in flight must stay in the buffer.
       const keep = doc.content !== content && (doc.local || ownSave || doc.conflict);
       return {
-        ...doc, saved: content, updated_at, content: keep ? doc.content : content,
+        ...doc, saved: content, saveFailed: false, updated_at, content: keep ? doc.content : content,
         local: Boolean(keep && doc.local), pending: undefined,
         conflict: keep && !ownSave ? { content, source: 'Saved file' } : ownSave ? doc.conflict : null,
       };

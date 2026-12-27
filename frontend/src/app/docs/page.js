@@ -59,6 +59,7 @@ const sections = [
 
 const shortcuts = [
   ['Find files and commands', 'Ctrl + K or Ctrl + P'],
+  ['Search saved code', 'Ctrl + Shift + F'],
   ['Toggle Files', 'Ctrl + B'],
   ['Save the current file', 'Ctrl + S'],
   ['Save all files', 'Ctrl + Shift + S'],

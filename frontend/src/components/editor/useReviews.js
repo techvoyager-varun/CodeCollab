@@ -13,16 +13,17 @@ export default function useReviews(fileId, socket) {
   useEffect(() => {
     if (!fileId) return;
     let active = true;
-    const events = [];
+    let events = [];
     function update(fn) {
-      events.push(fn);
+      events?.push(fn);
       setReviews(fn);
     }
     const add = review => update(prev => append(prev, review));
     const remove = ({ id }) => update(prev => prev.filter(c => c.id !== id));
     api.get('/api/reviews/' + fileId).then(data => {
       if (active) setReviews(events.reduce((list, fn) => fn(list), data.reviews));
-    }).catch(e => { if (active) toast.error(e.message); });
+    }).catch(e => { if (active) toast.error(e.message); })
+      .finally(() => { events = null; });
     socket?.on('file-comment-add:' + fileId, add);
     socket?.on('file-comment-delete', remove);
     return () => {

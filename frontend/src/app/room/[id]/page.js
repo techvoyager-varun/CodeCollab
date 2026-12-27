@@ -21,6 +21,7 @@ import VoiceManager from '@/components/editor/VoiceManager';
 import ReviewPanel from '@/components/editor/ReviewPanel';
 import DSAPanel from '@/components/editor/DSAPanel';
 import SettingsPanel, { initialSettings } from '@/components/editor/SettingsPanel';
+import ProjectSearch from '@/components/editor/ProjectSearch';
 import QuickOpen from '@/components/editor/QuickOpen';
 import useDocuments from '@/components/editor/useDocuments';
 import useReviews from '@/components/editor/useReviews';
@@ -62,6 +63,13 @@ function Workspace({ room, user }) {
   const small = useSyncExternalStore(subscribeToWidth, narrow, () => false);
   const toast = useToast();
 
+  const [wasSmall, setWasSmall] = useState(small);
+  if (wasSmall !== small) {
+    setWasSmall(small);
+    setFiles(!small);
+    setPanel(small ? null : 'chat');
+  }
+
   function choosePanel(id) {
     if (small) setFiles(false);
     if (id === 'chat') setUnread(0);
@@ -71,9 +79,10 @@ function Workspace({ room, user }) {
     if (small) setPanel(null);
     setFiles(v => !v);
   }
-  function open(id) {
+  function open(id, lineNumber = null) {
     setBoard(false);
-    setFocusLine(null);
+    setFocusLine(lineNumber ? { lineNumber, id } : null);
+    if (small) setPanel(null);
     setSelection('');
     setReviewLine(null);
     if (small) setFiles(false);
@@ -104,7 +113,7 @@ function Workspace({ room, user }) {
     { label: 'Download project ZIP', run: exportZip, disabled: exporting || !docs.files.length },
     { label: 'Download current file', run: () => download(active.name, active.content), disabled: !active },
     { label: 'Toggle files', shortcut: 'Ctrl B', run: toggleFiles },
-    { label: 'Open whiteboard', run: () => setBoard(true) },
+    { label: 'Open whiteboard', run: () => showBoard() },
     { label: 'Project members', run: () => setInvite(true) },
     { label: docs.autoSave ? 'Disable auto save' : 'Enable auto save', run: docs.toggleAutoSave },
     ...panels.map(([id, label]) => ({ label: 'Open ' + label, run: () => choosePanel(id) })),
@@ -116,11 +125,12 @@ function Workspace({ room, user }) {
     }
     if (!(e.metaKey || e.ctrlKey) || e.altKey || document.querySelector('dialog[open]')) return;
     const key = e.key.toLowerCase();
-    if (!['k', 'p', 'b', 's'].includes(key)) return;
+    if (!['k', 'p', 'b', 's'].includes(key) && !(key === 'f' && e.shiftKey)) return;
     e.preventDefault();
     e.stopPropagation();
     if (key === 'k' || key === 'p') setPalette(true);
     if (key === 'b') toggleFiles();
+    if (key === 'f') choosePanel('search');
     if (key === 's') {
       if (e.shiftKey) saveAll();
       else docs.save(active);
@@ -139,9 +149,9 @@ function Workspace({ room, user }) {
     return () => socket.off('chat-message', increment);
   }, [socket, panel, user.id]);
 
-  const showBoard = () => { setBoard(true); if (small) { setPanel(null); setFiles(false); } };
+  const showBoard = () => { setSelection(''); setBoard(true); if (small) { setPanel(null); setFiles(false); } };
   const status = active?.deleted ? 'Deleted on server' : active?.conflict ? 'Conflict' :
-    active?.pending !== undefined ? 'Saving…' : active?.content !== active?.saved ? 'Unsaved' : 'Saved';
+    active?.saveFailed ? 'Save failed · retry' : active?.pending !== undefined ? 'Saving…' : active?.content !== active?.saved ? 'Unsaved' : 'Saved';
 
   return <main className="workspace">
     <header className="room-header">
@@ -173,7 +183,7 @@ function Workspace({ room, user }) {
         {socket && <VoiceManager socket={socket} roomId={room.id} currentUser={user} />}
       </aside>
       <div className="flex flex-1 min-w-0 flex-col">
-        <TabBar files={docs.tabs} activeFileId={active?.id} onSelect={open} onClose={docs.close}
+        <TabBar files={docs.tabs} activeFileId={active?.id} onSelect={open} onClose={doc => { docs.close(doc); setSelection(''); setReviewLine(null); }}
           showWhiteboard={board} onSelectWhiteboard={showBoard} />
         {active?.conflict && <div className="conflict">
           <span>{active.conflict.source} differs. Compare with your draft below.</span>
@@ -186,7 +196,7 @@ function Workspace({ room, user }) {
             active?.conflict ? <Comparison language={active.language} original={active.conflict.content} modified={active.content} /> :
             active ? <EditorPanel key={active.id + active.name} file={active} onChange={docs.edit} socket={socket}
               remoteCursors={cursors} comments={reviews.comments} onAddCommentClick={commentAt}
-              focusLine={focusLine} settings={settings} onSelection={setSelection} /> :
+              focusLine={focusLine?.id === active.id ? focusLine : null} settings={settings} onSelection={setSelection} /> :
             <div className="start-coding">
               <div className="w-full max-w-xs">
                 <h1 className="text-2xl font-bold mb-2 truncate">{room.project_name}</h1>
@@ -205,15 +215,16 @@ function Workspace({ room, user }) {
       <aside className="room-side" hidden={!panel} aria-label="Collaboration">
         {small && <button className="flex justify-end p-2 gap-1 text-xs" onClick={() => setPanel(null)}><X size={16} />Close</button>}
         <div hidden={panel !== 'chat'} className="h-full min-h-0"><ChatPanel roomId={room.id} socket={socket} user={user} /></div>
+        {panel === 'search' && <ProjectSearch projectId={room.project_id} onOpen={open} />}
         {panel === 'review' && <ReviewPanel key={active?.id} activeFile={active} comments={reviews.comments}
           onAddComment={reviews.add} onDeleteComment={reviews.remove} initialLine={reviewLine}
           userId={user.id} isOwner={room.owner_id === user.id}
-          onSelectLine={lineNumber => { setFocusLine({ lineNumber }); if (small) setPanel(null); }} />}
+          onSelectLine={lineNumber => { setFocusLine({ lineNumber, id: active.id }); if (small) setPanel(null); }} />}
         {panel === 'history' && <VersionHistory key={active?.id} file={active} onRollback={docs.onRestore} />}
         <div hidden={panel !== 'ai'} className="h-full min-h-0">
           <AIPanel projectId={room.project_id} activeFile={active} selection={selection} errorPrompt={errorPrompt} />
         </div>
-        {panel === 'dsa' && <DSAPanel activeFile={active} terminalOutput={output} onRunCode={run} executionEnabled={executionEnabled} />}
+        {panel === 'dsa' && <DSAPanel activeFile={active} executionEnabled={executionEnabled} />}
         {panel === 'settings' && <SettingsPanel settings={settings} setSettings={setSettings} autoSave={docs.autoSave}
           toggleAutoSave={docs.toggleAutoSave} executionEnabled={executionEnabled} />}
         {panel === 'preview' && (active?.language === 'markdown'

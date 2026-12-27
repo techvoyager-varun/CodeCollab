@@ -1,5 +1,7 @@
 
 const nextConfig = {
+  // The floating development badge otherwise covers the voice controls.
+  devIndicators: false,
   output: 'standalone',
   turbopack: {
     root: process.cwd()

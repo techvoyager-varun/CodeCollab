@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { backend, useRoute } from './api';
 
-const { chunkText } = backend('./services/rag');
+const { chunkText, relevantExcerpts } = backend('./services/rag');
 const { PROMPTS } = backend('./services/gemini');
 const Project = backend('./models/Project');
 
@@ -17,6 +17,16 @@ describe('Project AI context', () => {
     expect(chunks.length).toBeGreaterThan(1);
     expect(chunks[1].split('\n').slice(0, 2)).toEqual(chunks[0].split('\n').slice(-2));
     expect(chunks.at(-1)).toContain(lines.at(-1));
+  });
+
+  it('finds matching excerpts outside the first five files without forwarding the entire project', () => {
+    const files = Array.from({ length: 7 }, (_, i) => ({ path: '/src/' + i, content: 'example' }));
+    files.push({ path: '/src/login.js', content: 'x'.repeat(3000) + 'loginHandler()' });
+    const result = relevantExcerpts(files, 'Where is loginHandler defined?');
+    expect(result).toMatch(/^\/\/ File: \/src\/login.js/);
+    expect(result).toContain('loginHandler()');
+    expect(result.split('// File:')).toHaveLength(6);
+    expect(result.length).toBeLessThan(2000);
   });
 
   it('includes source context and the user question in the real prompt', () => {

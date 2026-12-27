@@ -4,7 +4,6 @@ import './globals.css';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { AuthProvider } from '@/contexts/AuthContext';
 import { ToastProvider } from '@/contexts/ToastContext';
-import { SpeedInsights } from '@vercel/speed-insights/next';
 
 export const metadata = {
   title: 'CodeCollab — Real-Time Collaborative AI Coding',
@@ -24,7 +23,6 @@ export default function RootLayout({ children }) {
             <ToastProvider>
               <div className="flex flex-col min-h-screen">
                 {children}
-                <SpeedInsights />
                 <footer className="site-footer border-t border-brand-border py-4 px-6 text-center text-xs text-brand-text3">
                   © 2026 Varun. All rights reserved. Created by Varun.
                 </footer>

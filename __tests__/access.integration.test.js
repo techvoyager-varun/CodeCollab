@@ -147,6 +147,16 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('Workspace HTTP API with Postgre
     expect(renamed.file).toMatchObject({ language: 'python', path: '/lib/app.py' });
   });
 
+  it('searches saved code literally, with line numbers and project access checks', async () => {
+    const file = await createFile('test.js', { content: 'first\nconst test = "100%";\nlast' });
+    const path = '/files/search/' + projectId + '?q=TEST';
+    await request(guest, 'GET', path, undefined, 403);
+    expect((await request(owner, 'GET', path)).results).toEqual([
+      { id: file.id, path: '/test.js', line: 2, excerpt: 'const test = "100%";' },
+    ]);
+    expect((await request(owner, 'GET', path.replace('TEST', '%25'))).results).toHaveLength(1);
+  });
+
   it('accepts only one simultaneous save per revision and returns the latest contents on conflict', async () => {
     const file = await createFile('test.js');
     const url = '/files/' + file.id;
@@ -167,6 +177,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)('Workspace HTTP API with Postgre
     const b = await createFile('b.txt');
     const { version } = await request(owner, 'POST', '/history/' + a.id + '/snapshot', {}, 201);
     await request(owner, 'PUT', '/files/' + a.id, { content: 'changed' });
+    const stale = { expectedUpdatedAt: a.updated_at };
+    await request(owner, 'POST', '/history/' + a.id + '/snapshot', stale, 409);
+    await request(owner, 'POST', '/history/' + a.id + '/rollback/' + version.id, stale, 409);
+    expect((await request(owner, 'GET', '/history/' + a.id)).versions).toHaveLength(1);
     await request(owner, 'POST', '/history/' + b.id + '/rollback/' + version.id, {}, 404);
     const { file } = await request(owner, 'POST', '/history/' + a.id + '/rollback/' + version.id);
     expect(file.content).toBe('original');

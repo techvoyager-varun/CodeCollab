@@ -24,7 +24,7 @@ const Version = {
     return result.rows;
   },
 
-  async rollback(fileId, versionId, userId) {
+  async rollback(fileId, versionId, userId, expected) {
     return transaction(async client => {
       const { rows } = await client.query(
         `SELECT v.content, f.content AS previous FROM files f
@@ -34,7 +34,9 @@ const Version = {
       );
       if (!rows.length) throw new RequestError(404, 'Version not found for this file.');
       await Version.create(fileId, rows[0].previous, userId, 'Before rollback', client);
-      return File.updateContent(fileId, rows[0].content, null, client);
+      const file = await File.updateContent(fileId, rows[0].content, expected, client);
+      if (!file) throw new RequestError(409, 'This file changed. Compare the latest save before restoring.');
+      return file;
     });
   },
 

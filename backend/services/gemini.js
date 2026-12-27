@@ -15,9 +15,10 @@ function getAI() {
 async function askGemini(prompt) {
   const client = getAI();
   const response = await client.models.generateContent({
-    model: 'gemini-2.5-flash',
+    model: process.env.GEMINI_MODEL || 'gemini-2.5-flash',
     contents: prompt
   });
+  if (!response.text) throw new Error('No response text from Gemini');
   return response.text;
 }
 

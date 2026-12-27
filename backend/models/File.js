@@ -99,6 +99,21 @@ const File = {
     });
   },
 
+  async search(projectId, query) {
+    // Literal matches only. Keep response size bounded even for long generated lines.
+    const { rows } = await pool.query(
+      `SELECT f.id, f.path, l.number::int AS line,
+              substr(l.text, greatest(1, strpos(lower(l.text), lower($2)) - 40), 180) AS excerpt
+       FROM files f CROSS JOIN LATERAL
+         string_to_table(f.content, chr(10)) WITH ORDINALITY AS l(text, number)
+       WHERE f.project_id = $1 AND f.type = 'file'
+         AND strpos(lower(f.content), lower($2)) > 0 AND strpos(lower(l.text), lower($2)) > 0
+       ORDER BY f.path, l.number LIMIT 100`,
+      [projectId, query]
+    );
+    return rows;
+  },
+
   async findByProject(projectId) {
     const result = await pool.query(
       'SELECT id, name, path, content, language FROM files WHERE project_id = $1 AND type = $2',

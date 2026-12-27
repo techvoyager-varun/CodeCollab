@@ -17,6 +17,7 @@ export default function useDocuments(room, user, socket) {
   const [files, setFiles] = useState([]);
   const [initialized, setInitialized] = useState(false);
   const [autoSave, setAutoSave] = useState(() => localStorage.getItem('codecollab-autosave') === 'on');
+  const pendingDraft = useRef(null);
   const [storageFull, setStorageFull] = useState(false);
   const toast = useToast();
   const requestId = useRef(0);
@@ -86,14 +87,16 @@ export default function useDocuments(room, user, socket) {
         }));
       } catch { setStorageFull(true); }
     };
+    pendingDraft.current = persist;
     const timer = setTimeout(persist, 120);
     window.addEventListener('pagehide', persist);
     return () => {
       clearTimeout(timer);
       window.removeEventListener('pagehide', persist);
-      persist();
     };
   }, [tabs, active, initialized, key]);
+
+  useEffect(() => () => pendingDraft.current?.(), []);
 
   useEffect(() => {
     if (!tabs.some(t => t.local)) return;
@@ -150,7 +153,7 @@ export default function useDocuments(room, user, socket) {
     dispatch({ type: 'saving', id });
     try {
       const { file } = await api.put('/api/files/' + id, { content: doc.content, expectedUpdatedAt: doc.updated_at });
-      dispatch({ type: 'saved', id, file, confirmed: true });
+      dispatch({ type: 'saved', id, file });
     } catch (e) {
       dispatch({ type: 'failed', id });
       if (e.status === 409 && e.data?.file) dispatch({ type: 'saved', id, file: e.data.file });
@@ -170,7 +173,7 @@ export default function useDocuments(room, user, socket) {
     }
     if (!autoSave || !socket) return;
     for (const doc of tabs) {
-      if (!doc.local || doc.conflict || doc.deleted || doc.pending !== undefined || tasks.has(doc.id)) continue;
+      if (!doc.local || doc.saveFailed || doc.conflict || doc.deleted || doc.pending !== undefined || tasks.has(doc.id)) continue;
       tasks.set(doc.id, { doc, timer: setTimeout(() => {
         tasks.delete(doc.id);
         save(doc);

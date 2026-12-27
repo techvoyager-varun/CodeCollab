@@ -17,6 +17,8 @@ describe('editor buffers', () => {
     const result = changeDocument(next, { type: 'saved', file: { ...newer, content: 'mine' } });
     expect(result).toMatchObject({ content: 'mine again', saved: 'mine', local: true });
     expect(result.conflict).toBeFalsy();
+    const duplicate = changeDocument(result, { type: 'saved', file: { ...newer, content: 'mine' } });
+    expect(duplicate).toBe(result);
   });
   it('keeps both sides of simultaneous edits and stale recovered drafts', () => {
     for (const result of [changeDocument(edit, { type: 'saved', file: newer }), openDocument(newer, edit)]) {
