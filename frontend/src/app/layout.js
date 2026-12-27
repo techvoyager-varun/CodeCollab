@@ -1,3 +1,5 @@
+import '@fontsource-variable/space-grotesk';
+import '@fontsource-variable/jetbrains-mono';
 import './globals.css';
 import { ThemeProvider } from '@/contexts/ThemeContext';
 import { AuthProvider } from '@/contexts/AuthContext';
@@ -16,10 +18,6 @@ export const metadata = {
 export default function RootLayout({ children }) {
   return (
     <html lang="en" className="dark">
-      <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <link rel="icon" href="/faviconlogo.png" />
-      </head>
       <body className="min-h-screen bg-brand-base text-brand-text1 antialiased">
         <ThemeProvider>
           <AuthProvider>
@@ -27,7 +25,7 @@ export default function RootLayout({ children }) {
               <div className="flex flex-col min-h-screen">
                 {children}
                 <SpeedInsights />
-                <footer className="border-t border-brand-border py-4 px-6 text-center text-xs text-brand-text3">
+                <footer className="site-footer border-t border-brand-border py-4 px-6 text-center text-xs text-brand-text3">
                   © 2026 Varun. All rights reserved. Created by Varun.
                 </footer>
               </div>

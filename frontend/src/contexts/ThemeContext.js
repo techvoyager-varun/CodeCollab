@@ -1,29 +1,30 @@
 'use client';
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useEffect, useSyncExternalStore } from 'react';
 
 const ThemeContext = createContext();
+const key = 'codecollab-theme';
+function readTheme() {
+  return localStorage.getItem(key) === 'light' ? 'light' : 'dark';
+}
+function subscribe(callback) {
+  window.addEventListener('storage', callback);
+  window.addEventListener(key, callback);
+  return () => {
+    window.removeEventListener('storage', callback);
+    window.removeEventListener(key, callback);
+  };
+}
 
 export function ThemeProvider({ children }) {
-  const [theme, setTheme] = useState('dark');
-
+  const theme = useSyncExternalStore(subscribe, readTheme, () => 'dark');
   useEffect(() => {
-    const saved = localStorage.getItem('codecollab-theme') || 'dark';
-    setTheme(saved);
-    document.documentElement.classList.toggle('dark', saved === 'dark');
-  }, []);
-
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+  }, [theme]);
   function toggleTheme() {
-    const next = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    localStorage.setItem('codecollab-theme', next);
-    document.documentElement.classList.toggle('dark', next === 'dark');
+    localStorage.setItem(key, theme === 'dark' ? 'light' : 'dark');
+    window.dispatchEvent(new Event(key));
   }
-
-  return (
-    <ThemeContext.Provider value={{ theme, toggleTheme }}>
-      {children}
-    </ThemeContext.Provider>
-  );
+  return <ThemeContext.Provider value={{ theme, toggleTheme }}>{children}</ThemeContext.Provider>;
 }
 
 export function useTheme() {

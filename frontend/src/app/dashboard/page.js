@@ -1,236 +1,215 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import { useToast } from '@/contexts/ToastContext';
 import { api } from '@/lib/api';
-import ThemeToggle from '@/components/ui/ThemeToggle';
+import Header from '@/components/layout/Header';
+import Button from '@/components/ui/Button';
+import CreateProjectModal from '@/components/dashboard/CreateProjectModal';
+import ProjectCard from '@/components/dashboard/ProjectCard';
+import ProjectMembers from '@/components/dashboard/ProjectMembers';
+import { languageName } from '@/components/dashboard/languages';
+
+const control = 'min-w-0 border border-brand-border bg-brand-surface1 px-3 py-2 text-base sm:text-sm';
+const grid = 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3';
 
 export default function DashboardPage() {
-  const { user, loading: authLoading, logout } = useAuth();
-  const [projects, setProjects] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
-  const [newName, setNewName] = useState('');
-  const [newDesc, setNewDesc] = useState('');
-  const [newLang, setNewLang] = useState('javascript');
-  const toast = useToast();
+  const { user, loading } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (!authLoading && !user) router.push('/login');
-  }, [user, authLoading, router]);
+    if (!loading && !user) router.replace('/login');
+  }, [user, loading, router]);
+
+  if (!user) return <main role="status" className="m-auto text-sm text-brand-text2">Loading…</main>;
+  return <Projects key={user.id} user={user} />;
+}
+
+function readStars(key) {
+  try {
+    const values = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(values)) return values;
+  } catch {
+    // Keep project access available when browser preferences cannot be read.
+  }
+  return [];
+}
+
+function Projects({ user }) {
+  const { logout } = useAuth();
+  const toast = useToast();
+  const router = useRouter();
+  const [projects, setProjects] = useState(null);
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const [opening, setOpening] = useState(null);
+  const [dialog, setDialog] = useState(null);
+  const [query, setQuery] = useState('');
+  const [filter, setFilter] = useState('all');
+  const [sort, setSort] = useState('newest');
+  const starsKey = `codecollab-stars:${user.id}`;
+  const [stars, setStars] = useState(() => readStars(starsKey));
 
   useEffect(() => {
-    if (user) fetchProjects();
-  }, [user]);
+    let active = true;
+    api.get('/api/projects')
+      .then(data => { if (active) setProjects(data.projects); })
+      .catch(err => { if (active) setLoadError(err.message); });
+    return () => { active = false; };
+  }, [retry]);
 
-  async function fetchProjects() {
+  function updateStars(next) {
+    setStars(next);
     try {
-      const data = await api.get('/api/projects');
-      setProjects(data.projects);
-    } catch (err) {
-      toast.error('Failed to load projects');
-    } finally {
-      setLoading(false);
+      localStorage.setItem(starsKey, JSON.stringify(next));
+    } catch {
+      toast.error('Could not save your stars on this device.');
     }
   }
 
-  async function handleCreate(e) {
-    e.preventDefault();
-    try {
-      const data = await api.post('/api/projects', { name: newName, description: newDesc, language: newLang });
-      
-      await api.post('/api/rooms', { projectId: data.project.id, name: 'Main' });
-      setProjects(prev => [data.project, ...prev]);
-      setShowCreate(false);
-      setNewName('');
-      setNewDesc('');
+  function resetFilters() {
+    setFilter('all');
+    setQuery('');
+  }
+
+  function updateProject(id, values) {
+    setProjects(current => current.map(item => item.id === id ? { ...item, ...values } : item));
+  }
+
+  function saveProject(project) {
+    if (dialog.project) {
+      updateProject(project.id, project);
+      toast.success('Project updated');
+    } else {
+      setProjects(current => [{ ...project, owner_name: user.username }, ...current]);
+      resetFilters();
+      setSort('newest');
       toast.success('Project created');
-    } catch (err) {
-      toast.error(err.message);
     }
+    setDialog(null);
   }
 
-  async function handleDelete(id) {
-    if (!confirm('Delete this project? This cannot be undone.')) return;
-    try {
-      await api.delete(`/api/projects/${id}`);
-      setProjects(prev => prev.filter(p => p.id !== id));
-      toast.success('Project deleted');
-    } catch (err) {
-      toast.error(err.message);
-    }
+  function deleteProject(id) {
+    setProjects(current => current.filter(item => item.id !== id));
+    if (stars.includes(id)) updateStars(stars.filter(star => star !== id));
+    setDialog(null);
+    toast.success('Project deleted');
   }
 
   async function openProject(project) {
+    if (opening) return;
+    setOpening(project.id);
     try {
-      const data = await api.get(`/api/rooms/project/${project.id}`);
-      if (data.rooms.length > 0) {
-        router.push(`/room/${data.rooms[0].id}`);
-      } else {
-        const roomData = await api.post('/api/rooms', { projectId: project.id, name: 'Main' });
-        router.push(`/room/${roomData.room.id}`);
+      const { rooms } = await api.get(`/api/rooms/project/${project.id}`);
+      let room = rooms.find(item => item.name === 'Main') || rooms[0];
+      if (!room) {
+        // Projects created before automatic room provisioning may have no rooms.
+        const data = await api.post('/api/rooms', { projectId: project.id, name: 'Main' });
+        room = data.room;
       }
+      router.push(`/room/${encodeURIComponent(room.id)}`);
     } catch (err) {
-      toast.error('Failed to open project');
+      toast.error(err.message);
+      setOpening(null);
     }
   }
 
-  if (authLoading || !user) {
-    return (
-      <main className="flex-1 flex items-center justify-center">
-        <div className="text-sm text-brand-text2">Loading...</div>
-      </main>
-    );
-  }
+  const term = query.trim().toLowerCase();
+  const visible = (projects || []).filter(item => {
+    if (filter === 'starred' && !stars.includes(item.id)) return false;
+    if (filter === 'owned' && item.owner_id !== user.id) return false;
+    if (filter === 'shared' && item.owner_id === user.id) return false;
+    return [item.name, item.description, item.owner_name, item.language, languageName(item.language)]
+      .some(field => field?.toLowerCase().includes(term));
+  });
+  if (sort === 'name') visible.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  if (sort === 'oldest') visible.reverse();
 
   return (
-    <main className="flex-1">
-      {}
-      <header className="sticky top-0 z-50 border-b border-brand-border" style={{ backgroundColor: 'var(--base)' }}>
-        <div className="max-w-6xl mx-auto px-6 h-14 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2 select-none hover:opacity-90 transition-opacity">
-            <img src="/logo.png" alt="Logo" className="h-10 w-auto object-contain" />
-            <span className="text-base font-bold tracking-wide" style={{ color: 'var(--accent)' }}>
-              CodeCollab
-            </span>
-          </Link>
-          <div className="flex items-center gap-4">
-            <ThemeToggle />
-            <span className="text-xs text-brand-text2 font-mono">{user.username}</span>
-            <button
-              onClick={logout}
-              className="text-xs text-brand-text3 hover:text-brand-error transition-colors"
-            >
-              Log out
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {}
-      <div className="max-w-6xl mx-auto px-6 py-10">
-        <div className="flex items-center justify-between mb-8">
-          <div>
-            <h1 className="text-2xl font-bold">Projects</h1>
-            <p className="text-sm text-brand-text2 mt-1">Your workspaces and collaborations.</p>
-          </div>
-          <button
-            onClick={() => setShowCreate(true)}
-            className="px-4 py-2 text-sm font-medium transition-colors"
-            style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}
-          >
-            + New project
-          </button>
+    <>
+      <Header>
+        <span className="hidden max-w-48 truncate font-mono text-xs text-brand-text2 sm:block">{user.username}</span>
+        <button onClick={logout} className="shrink-0 py-2 hover:text-brand-error">Log out</button>
+      </Header>
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-12">
+        <div className="mb-7 flex flex-wrap items-center justify-between gap-3">
+          <h1 className="text-3xl font-bold">Projects</h1>
+          <Button disabled={!projects} onClick={() => setDialog({ type: 'edit' })}>
+            <span aria-hidden="true">+ </span>New project
+          </Button>
         </div>
 
-        {}
-        {showCreate && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50" onClick={() => setShowCreate(false)}>
-            <div className="border border-brand-border p-6 w-full max-w-md animate-fade" style={{ backgroundColor: 'var(--surface-1)' }} onClick={e => e.stopPropagation()}>
-              <h2 className="text-lg font-bold mb-4">New project</h2>
-              <form onSubmit={handleCreate} className="flex flex-col gap-3">
-                <input
-                  value={newName}
-                  onChange={e => setNewName(e.target.value)}
-                  placeholder="Project name"
-                  required
-                  className="px-3 py-2 border border-brand-border text-sm text-brand-text1 placeholder:text-brand-text3 focus:outline-none"
-                  style={{ backgroundColor: 'var(--base)' }}
-                />
-                <textarea
-                  value={newDesc}
-                  onChange={e => setNewDesc(e.target.value)}
-                  placeholder="Description (optional)"
-                  rows={2}
-                  className="px-3 py-2 border border-brand-border text-sm text-brand-text1 placeholder:text-brand-text3 focus:outline-none resize-none"
-                  style={{ backgroundColor: 'var(--base)' }}
-                />
-                <select
-                  value={newLang}
-                  onChange={e => setNewLang(e.target.value)}
-                  className="px-3 py-2 border border-brand-border text-sm text-brand-text1 focus:outline-none"
-                  style={{ backgroundColor: 'var(--base)' }}
-                >
-                  <option value="javascript">JavaScript</option>
-                  <option value="python">Python</option>
-                  <option value="typescript">TypeScript</option>
-                  <option value="java">Java</option>
-                  <option value="cpp">C++</option>
-                  <option value="go">Go</option>
-                  <option value="ruby">Ruby</option>
-                </select>
-                <div className="flex gap-2 mt-2">
-                  <button type="submit" className="flex-1 py-2 text-sm font-medium" style={{ backgroundColor: 'var(--accent)', color: 'var(--base)' }}>
-                    Create
-                  </button>
-                  <button type="button" onClick={() => setShowCreate(false)} className="flex-1 py-2 text-sm border border-brand-border text-brand-text2 hover:text-brand-text1">
-                    Cancel
-                  </button>
-                </div>
-              </form>
-            </div>
+        {loadError ? (
+          <div role="alert" className="border border-brand-border p-8 text-center">
+            <p className="mb-4">{loadError}</p>
+            <Button onClick={() => { setLoadError(''); setRetry(retry + 1); }}>Retry</Button>
           </div>
-        )}
-
-        {}
-        {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-brand-border border border-brand-border">
-            {[1, 2, 3].map(i => (
-              <div key={i} className="bg-brand-base p-6">
-                <div className="skeleton h-5 w-32 mb-2" />
-                <div className="skeleton h-3 w-48 mb-4" />
-                <div className="skeleton h-3 w-20" />
-              </div>
-            ))}
+        ) : !projects ? (
+          <div role="status" className={grid}>
+            <span className="sr-only">Loading projects…</span>
+            {[1, 2, 3].map(i => <div key={i} className="skeleton h-48" />)}
           </div>
-        ) : projects.length === 0 ? (
-          <div className="border border-brand-border p-12 text-center">
-            <p className="text-brand-text2 text-sm mb-4">No projects yet.</p>
-            <button
-              onClick={() => setShowCreate(true)}
-              className="text-sm font-medium"
-              style={{ color: 'var(--accent)' }}
-            >
-              Create your first project →
-            </button>
+        ) : !projects.length ? (
+          <div className="border border-dashed border-brand-borderActive px-5 py-16 text-center">
+            <h2 className="mb-2 text-lg font-medium">No projects yet</h2>
+            <p className="mx-auto mb-6 max-w-sm text-sm text-brand-text2">
+              Create a project to start coding, or open an invite link to join a teammate.
+            </p>
+            <Button onClick={() => setDialog({ type: 'edit' })} variant="secondary">Create your first project →</Button>
           </div>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-px bg-brand-border border border-brand-border">
-            {projects.map(project => (
-              <div
-                key={project.id}
-                className="bg-brand-base p-6 hover:bg-brand-surface1 transition-colors cursor-pointer group"
-                onClick={() => openProject(project)}
-              >
-                <div className="flex items-start justify-between mb-2">
-                  <h3 className="text-sm font-semibold group-hover:text-brand-accent transition-colors" style={{ color: 'var(--text-1)' }}>
-                    {project.name}
-                  </h3>
-                  <button
-                    onClick={(e) => { e.stopPropagation(); handleDelete(project.id); }}
-                    className="text-xs text-brand-text3 hover:text-brand-error transition-colors opacity-0 group-hover:opacity-100"
-                  >
-                    ×
-                  </button>
-                </div>
-                {project.description && (
-                  <p className="text-xs text-brand-text2 mb-3 line-clamp-2">{project.description}</p>
-                )}
-                <div className="flex items-center gap-3 text-xs text-brand-text3 font-mono">
-                  <span>{project.language}</span>
-                  <span>·</span>
-                  <span>{project.file_count || 0} files</span>
-                  <span>·</span>
-                  <span>{project.member_count || 1} members</span>
-                </div>
+          <>
+            <div className="mb-4 grid grid-cols-2 gap-3 sm:grid-cols-[1fr_auto_auto]">
+              <input type="search" aria-label="Search projects" value={query}
+                onChange={event => setQuery(event.target.value)} placeholder="Search projects, languages or owners"
+                className={`${control} col-span-2 sm:col-span-1`} />
+              <select aria-label="Filter projects" className={control} value={filter} onChange={e => setFilter(e.target.value)}>
+                <option value="all">All projects</option>
+                <option value="starred">Starred</option>
+                <option value="owned">Owned by me</option>
+                <option value="shared">Shared with me</option>
+              </select>
+              <select aria-label="Sort projects" className={control} value={sort} onChange={e => setSort(e.target.value)}>
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="name">Name A–Z</option>
+              </select>
+            </div>
+            <p role="status" className="mb-4 text-xs text-brand-text2">
+              {visible.length} of {projects.length} {projects.length === 1 ? 'project' : 'projects'}
+            </p>
+            {!visible.length ? (
+              <div className="py-12 text-center">
+                <p className="mb-4">No matching projects</p>
+                <Button variant="secondary" onClick={resetFilters}>Clear filters</Button>
               </div>
-            ))}
-          </div>
+            ) : (
+              <div className={grid}>
+                {visible.map(project => {
+                  const starred = stars.includes(project.id);
+                  return (
+                    <ProjectCard key={project.id} project={project} owner={project.owner_id === user.id}
+                      starred={starred} opening={opening} onOpen={() => openProject(project)}
+                      onStar={() => updateStars(starred ? stars.filter(id => id !== project.id) : [...stars, project.id])}
+                      onEdit={() => setDialog({ type: 'edit', project })}
+                      onMembers={() => setDialog({ type: 'members', project })} />
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
-      </div>
-    </main>
+
+        {dialog?.type === 'edit' && (
+          <CreateProjectModal project={dialog.project} onClose={() => setDialog(null)}
+            onSave={saveProject} onDelete={deleteProject} />
+        )}
+        {dialog?.type === 'members' && (
+          <ProjectMembers projectId={dialog.project.id} onClose={() => setDialog(null)}
+            onChange={members => updateProject(dialog.project.id, { member_count: members.length })} />
+        )}
+      </main>
+    </>
   );
 }

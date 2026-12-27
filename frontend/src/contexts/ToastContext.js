@@ -1,5 +1,5 @@
 'use client';
-import { createContext, useContext, useState, useCallback } from 'react';
+import { createContext, useContext, useState, useCallback, useMemo } from 'react';
 
 const ToastContext = createContext();
 
@@ -20,18 +20,18 @@ export function ToastProvider({ children }) {
     }, duration);
   }, []);
 
-  const toast = {
+  const toast = useMemo(() => ({
     success: (msg) => addToast(msg, 'success'),
     error: (msg) => addToast(msg, 'error'),
     info: (msg) => addToast(msg, 'info'),
     warning: (msg) => addToast(msg, 'warning'),
-  };
+  }), [addToast]);
 
   return (
     <ToastContext.Provider value={toast}>
       {children}
       {}
-      <div className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
+      <div aria-live="polite" className="fixed bottom-4 right-4 z-[9999] flex flex-col gap-2 pointer-events-none">
         {toasts.map(t => (
           <div
             key={t.id}
@@ -43,10 +43,7 @@ export function ToastProvider({ children }) {
               ${t.type === 'warning' ? 'bg-brand-accentMuted border-brand-warning text-brand-warning' : ''}
             `}
             style={{
-              backgroundColor: t.type === 'success' ? 'var(--accent-muted)' :
-                               t.type === 'error' ? 'rgba(180,60,60,0.12)' :
-                               t.type === 'warning' ? 'rgba(210,146,58,0.12)' :
-                               'var(--surface-2)',
+              backgroundColor: 'var(--surface-2)',
               borderColor: t.type === 'success' ? 'var(--success)' :
                            t.type === 'error' ? 'var(--error)' :
                            t.type === 'warning' ? 'var(--warning)' :

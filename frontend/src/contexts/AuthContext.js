@@ -3,58 +3,75 @@ import { createContext, useContext, useState, useEffect, useCallback } from 'rea
 import { api } from '@/lib/api';
 
 const AuthContext = createContext();
+const tokenKey = 'codecollab-token';
+const signedOut = { token: null, user: null, loading: false };
+
+async function readSession() {
+  const token = localStorage.getItem(tokenKey);
+  if (!token) return signedOut;
+
+  try {
+    const { user } = await api.get('/api/auth/me', token);
+    return { token, user, loading: false };
+  } catch (error) {
+    if (localStorage.getItem(tokenKey) !== token) return signedOut;
+    if (error.status === 401 || error.status === 404) {
+      localStorage.removeItem(tokenKey);
+      return signedOut;
+    }
+    // A temporary API outage should not destroy a valid session.
+    return { ...signedOut, sessionError: 'Could not restore your session. Check your connection and retry.' };
+  }
+}
 
 export function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [token, setToken] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    const savedToken = localStorage.getItem('codecollab-token');
-    if (savedToken) {
-      setToken(savedToken);
-      fetchUser(savedToken);
-    } else {
-      setLoading(false);
-    }
-  }, []);
-
-  async function fetchUser(authToken) {
-    try {
-      const data = await api.get('/api/auth/me', authToken);
-      setUser(data.user);
-    } catch (err) {
-      localStorage.removeItem('codecollab-token');
-      setToken(null);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  const login = useCallback(async (email, password) => {
-    const data = await api.post('/api/auth/login', { email, password });
-    setToken(data.token);
-    setUser(data.user);
-    localStorage.setItem('codecollab-token', data.token);
-    return data;
-  }, []);
-
-  const register = useCallback(async (username, email, password) => {
-    const data = await api.post('/api/auth/register', { username, email, password });
-    setToken(data.token);
-    setUser(data.user);
-    localStorage.setItem('codecollab-token', data.token);
-    return data;
-  }, []);
+  const [session, setSession] = useState({ ...signedOut, loading: true });
 
   const logout = useCallback(() => {
-    setToken(null);
-    setUser(null);
-    localStorage.removeItem('codecollab-token');
+    localStorage.removeItem(tokenKey);
+    setSession(signedOut);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    function restore() {
+      readSession().then(next => {
+        if (active && (next.sessionError || next.token === localStorage.getItem(tokenKey))) {
+          setSession(next);
+        }
+      }).catch(() => {
+        if (active) setSession({ ...signedOut, sessionError: 'Allow browser storage to sign in.' });
+      });
+    }
+    function onStorage(event) {
+      if (event.key !== tokenKey && event.key !== null) return;
+      setSession({ ...signedOut, loading: true });
+      restore();
+    }
+    restore();
+    window.addEventListener('storage', onStorage);
+    window.addEventListener('codecollab:unauthorized', logout);
+    return () => {
+      active = false;
+      window.removeEventListener('storage', onStorage);
+      window.removeEventListener('codecollab:unauthorized', logout);
+    };
+  }, [logout]);
+
+  const authenticate = useCallback(async (path, credentials) => {
+    const data = await api.post(path, credentials);
+    localStorage.setItem(tokenKey, data.token);
+    setSession({ token: data.token, user: data.user, loading: false });
+    return data;
+  }, []);
+
+  const login = useCallback((email, password) =>
+    authenticate('/api/auth/login', { email, password }), [authenticate]);
+  const register = useCallback((username, email, password) =>
+    authenticate('/api/auth/register', { username, email, password }), [authenticate]);
+
   return (
-    <AuthContext.Provider value={{ user, token, loading, login, register, logout }}>
+    <AuthContext.Provider value={{ ...session, login, register, logout }}>
       {children}
     </AuthContext.Provider>
   );
