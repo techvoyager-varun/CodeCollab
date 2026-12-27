@@ -57,9 +57,10 @@ const User = {
 
   async search(query) {
     const result = await pool.query(
-      `SELECT id, username, email, avatar_color FROM users 
-       WHERE username ILIKE $1 OR email ILIKE $1 LIMIT 10`,
-      [`%${query}%`]
+      `SELECT id, username, avatar_color FROM users
+       WHERE strpos(lower(username), lower($1)) > 0 OR lower(email) = lower($1)
+       ORDER BY username LIMIT 10`,
+      [query]
     );
     return result.rows;
   }

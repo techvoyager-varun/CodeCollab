@@ -1,26 +1,18 @@
 const express = require('express');
 const { verifyToken } = require('../middleware/auth');
-const { executeCode } = require('../services/executor');
+const { canExecute, DISABLED_MESSAGE, executeCode, executionError } = require('../services/executor');
 
 const router = express.Router();
 
-
 router.post('/', verifyToken, async (req, res) => {
+  if (!canExecute(req)) return res.status(403).json({ error: DISABLED_MESSAGE });
+  const input = req.body ?? {};
+  const error = executionError(input);
+  if (error) return res.status(400).json({ error });
+
   try {
-    const { code, language, stdin } = req.body;
-    if (!code || !language) {
-      return res.status(400).json({ error: 'Code and language are required.' });
-    }
-
-    const supportedLanguages = [
-      'javascript', 'python', 'typescript', 'go', 'ruby', 'php', 'shell',
-      'c', 'cpp', 'java', 'rust', 'swift', 'perl', 'r', 'scala', 'haskell', 'dart'
-    ];
-    if (!supportedLanguages.includes(language)) {
-      return res.status(400).json({ error: `Language '${language}' is not supported. Supported: ${supportedLanguages.join(', ')}` });
-    }
-
-    const result = await executeCode(language, code, stdin || '');
+    const { code, language, stdin } = input;
+    const result = await executeCode(language, code, stdin);
     res.json(result);
   } catch (err) {
     console.error('[EXECUTE] Error:', err.message);

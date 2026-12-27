@@ -1,8 +1,10 @@
-const { pool } = require('../config/database');
+const { pool, transaction } = require('../config/database');
+const File = require('./File');
+const RequestError = require('../RequestError');
 
 const Version = {
-  async create(fileId, content, createdBy, label = null) {
-    const result = await pool.query(
+  async create(fileId, content, createdBy, label = null, client = pool) {
+    const result = await client.query(
       `INSERT INTO versions (file_id, content, created_by, label) 
        VALUES ($1, $2, $3, $4) RETURNING *`,
       [fileId, content, createdBy, label]
@@ -22,9 +24,18 @@ const Version = {
     return result.rows;
   },
 
-  async findById(id) {
-    const result = await pool.query('SELECT * FROM versions WHERE id = $1', [id]);
-    return result.rows[0];
+  async rollback(fileId, versionId, userId) {
+    return transaction(async client => {
+      const { rows } = await client.query(
+        `SELECT v.content, f.content AS previous FROM files f
+         JOIN versions v ON v.file_id = f.id
+         WHERE f.id = $1 AND v.id = $2 FOR UPDATE OF f`,
+        [fileId, versionId]
+      );
+      if (!rows.length) throw new RequestError(404, 'Version not found for this file.');
+      await Version.create(fileId, rows[0].previous, userId, 'Before rollback', client);
+      return File.updateContent(fileId, rows[0].content, null, client);
+    });
   },
 
   async delete(id) {

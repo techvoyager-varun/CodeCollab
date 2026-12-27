@@ -1,6 +1,11 @@
 const { pool } = require('../config/database');
 
 const ReviewComment = {
+  async findById(id) {
+    const result = await pool.query('SELECT * FROM review_comments WHERE id = $1', [id]);
+    return result.rows[0];
+  },
+
   async create(fileId, lineNumber, comment, userId, username) {
     const result = await pool.query(
       `INSERT INTO review_comments (file_id, line_number, comment, user_id, username) 

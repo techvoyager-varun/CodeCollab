@@ -1,36 +1,29 @@
 const jwt = require('jsonwebtoken');
+const { z } = require('zod');
 
-function verifyToken(req, res, next) {
-  const authHeader = req.headers.authorization;
-  
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    return res.status(401).json({ error: 'Access denied. No token provided.' });
-  }
+const accessClaims = z.object({
+  id: z.uuid(),
+  username: z.string().min(1),
+  role: z.string(),
+  exp: z.number(),
+  // Invitations use the same signing key but must never authenticate a session.
+  aud: z.undefined().optional(),
+});
 
-  const token = authHeader.split(' ')[1];
-
-  try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    req.user = { id: decoded.id, username: decoded.username, role: decoded.role };
-    next();
-  } catch (err) {
-    return res.status(401).json({ error: 'Invalid or expired token.' });
-  }
+function verifyAccessToken(token) {
+  const claims = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
+  return accessClaims.parse(claims);
 }
 
-function optionalAuth(req, res, next) {
-  const authHeader = req.headers.authorization;
-  
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    try {
-      const token = authHeader.split(' ')[1];
-      const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      req.user = { id: decoded.id, username: decoded.username, role: decoded.role };
-    } catch (err) {
-      
-    }
+function verifyToken(req, res, next) {
+  const token = req.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return res.status(401).json({ error: 'Access denied. No token provided.' });
+  try {
+    req.user = verifyAccessToken(token);
+  } catch {
+    return res.status(401).json({ error: 'Invalid or expired token.' });
   }
   next();
 }
 
-module.exports = { verifyToken, optionalAuth };
+module.exports = { verifyToken, verifyAccessToken };

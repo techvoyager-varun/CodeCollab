@@ -1,168 +1,242 @@
-const { spawn, execSync } = require('child_process');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
-const { v4: uuidv4 } = require('uuid');
+const { spawn } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
 const pidusage = require('pidusage');
 
-const TIMEOUT_MS = 10000; 
-const MAX_OUTPUT = 10000; 
+const DISABLED_MESSAGE = 'Host execution is disabled. Only enable it on a trusted local development machine.';
+const MAX_OUTPUT = 64 * 1024;
+const IS_WINDOWS = process.platform === 'win32';
+
+// These processes have the privileges of the backend user. A temporary cwd
+// and a minimal environment are hygiene measures, not a sandbox.
+function localExecutionEnabled() {
+  return process.env.ENABLE_LOCAL_EXECUTION === 'true' && process.env.NODE_ENV !== 'production';
+}
+
+function canExecute(request) {
+  return localExecutionEnabled()
+    && ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress)
+    && !request.headers['x-forwarded-for'] && !request.headers.forwarded;
+}
 
 const LANGUAGE_CONFIG = {
-  javascript: { ext: '.js', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'node', args: [file] }) },
-  python: { ext: '.py', buildCmd: null, getSpawn: (file, out) => ({ cmd: os.platform() === 'win32' ? 'python' : 'python3', args: [file] }) },
-  typescript: { ext: '.ts', buildCmd: null, getSpawn: (file, out) => ({ cmd: os.platform() === 'win32' ? 'npx.cmd' : 'npx', args: ['ts-node', file] }) },
-  ruby: { ext: '.rb', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'ruby', args: [file] }) },
-  php: { ext: '.php', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'php', args: [file] }) },
-  shell: { ext: '.sh', buildCmd: null, getSpawn: (file, out) => ({ cmd: os.platform() === 'win32' ? 'bash' : 'sh', args: [file] }) },
-  go: { ext: '.go', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'go', args: ['run', file] }) },
-  c: { ext: '.c', buildCmd: (file, out) => `gcc -O2 "${file}" -o "${out}"`, getSpawn: (file, out) => ({ cmd: out, args: [] }) },
-  cpp: { ext: '.cpp', buildCmd: (file, out) => `g++ -O2 -std=c++17 "${file}" -o "${out}"`, getSpawn: (file, out) => ({ cmd: out, args: [] }) },
-  java: { ext: '.java', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'java', args: [file] }) },
-  rust: { ext: '.rs', buildCmd: (file, out) => `rustc "${file}" -o "${out}"`, getSpawn: (file, out) => ({ cmd: out, args: [] }) },
-  swift: { ext: '.swift', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'swift', args: [file] }) },
-  perl: { ext: '.pl', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'perl', args: [file] }) },
-  r: { ext: '.r', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'Rscript', args: [file] }) },
-  scala: { ext: '.scala', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'scala', args: [file] }) },
-  haskell: { ext: '.hs', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'runhaskell', args: [file] }) },
-  dart: { ext: '.dart', buildCmd: null, getSpawn: (file, out) => ({ cmd: 'dart', args: [file] }) }
+  javascript: { ext: 'js', cmd: process.execPath },
+  python: { ext: 'py', cmd: IS_WINDOWS ? 'python' : 'python3' },
+  typescript: { ext: 'ts', cmd: process.execPath, args: ['--experimental-strip-types'] },
+  ruby: { ext: 'rb', cmd: 'ruby' },
+  php: { ext: 'php', cmd: 'php' },
+  shell: { ext: 'sh', cmd: IS_WINDOWS ? 'bash' : 'sh' },
+  go: { ext: 'go', cmd: 'go', args: ['run'] },
+  c: { ext: 'c', compiler: 'gcc', args: ['-O2'] },
+  cpp: { ext: 'cpp', compiler: 'g++', args: ['-O2', '-std=c++17'] },
+  java: { ext: 'java', cmd: 'java' },
+  rust: { ext: 'rs', compiler: 'rustc' },
+  swift: { ext: 'swift', cmd: 'swift' },
+  perl: { ext: 'pl', cmd: 'perl' },
+  r: { ext: 'r', cmd: 'Rscript' },
+  scala: { ext: 'scala', cmd: 'scala' },
+  haskell: { ext: 'hs', cmd: 'runhaskell' },
+  dart: { ext: 'dart', cmd: 'dart' },
 };
 
-async function executeCode(language, code, stdin = '') {
-  const config = LANGUAGE_CONFIG[language];
-  if (!config) {
-    return { stdout: '', stderr: `Language '${language}' is not supported for execution.`, exitCode: 1, executionTime: 0 };
+function executionError({ code, language, stdin = '' } = {}) {
+  if (typeof code !== 'string' || !code || Buffer.byteLength(code) > 1024 * 1024) {
+    return 'Provide code up to 1 MiB.';
   }
-
-  const tmpDir = os.tmpdir();
-  const fileId = uuidv4();
-  const filePath = path.join(tmpDir, `codecollab_${fileId}${config.ext}`);
-  const outPath = path.join(tmpDir, `codecollab_${fileId}${os.platform() === 'win32' ? '.exe' : '.out'}`);
-
-  try {
-    
-    fs.writeFileSync(filePath, code, 'utf8');
-
-    
-    if (config.buildCmd) {
-      try {
-        execSync(config.buildCmd(filePath, outPath), { timeout: TIMEOUT_MS, maxBuffer: MAX_OUTPUT });
-      } catch (buildErr) {
-        
-        try { fs.unlinkSync(filePath); } catch (e) {  }
-        try { fs.unlinkSync(outPath); } catch (e) {  }
-        return {
-          stdout: '',
-          stderr: buildErr.stderr ? buildErr.stderr.toString().slice(0, MAX_OUTPUT) : buildErr.message,
-          exitCode: 1,
-          executionTime: 0
-        };
-      }
-    }
-
-    const spawnConfig = config.getSpawn(filePath, outPath);
-    const startTime = Date.now();
-
-    return new Promise((resolve) => {
-      const child = spawn(spawnConfig.cmd, spawnConfig.args, {
-        env: { ...process.env, NODE_OPTIONS: '--max-old-space-size=128' },
-        timeout: TIMEOUT_MS,
-      });
-
-      let stdout = '';
-      let stderr = '';
-
-      child.stdout.on('data', (data) => {
-        stdout += data.toString();
-        if (stdout.length > MAX_OUTPUT) stdout = stdout.slice(0, MAX_OUTPUT);
-      });
-
-      child.stderr.on('data', (data) => {
-        stderr += data.toString();
-        if (stderr.length > MAX_OUTPUT) stderr = stderr.slice(0, MAX_OUTPUT);
-      });
-
-      
-      if (stdin) {
-        child.stdin.write(stdin);
-        child.stdin.end();
-      } else {
-        child.stdin.end();
-      }
-
-      let peakMemory = 0;
-      const memInterval = setInterval(async () => {
-        if (child.pid) {
-          try {
-            const stats = await pidusage(child.pid);
-            if (stats.memory > peakMemory) {
-              peakMemory = stats.memory;
-            }
-          } catch (e) {}
-        }
-      }, 100);
-
-      
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-      }, TIMEOUT_MS);
-
-      child.on('close', (exitCode) => {
-        clearInterval(memInterval);
-        try { pidusage.clear(); } catch (e) {}
-        clearTimeout(timer);
-        const executionTime = Date.now() - startTime;
-
-        
-        try { fs.unlinkSync(filePath); } catch (e) {  }
-        try { fs.unlinkSync(outPath); } catch (e) {  }
-
-        if (executionTime >= TIMEOUT_MS) {
-          resolve({
-            stdout: stdout,
-            stderr: 'Execution timed out (10s limit).',
-            exitCode: 124,
-            executionTime,
-            memoryUsage: peakMemory
-          });
-          return;
-        }
-
-        resolve({
-          stdout,
-          stderr,
-          exitCode: exitCode || 0,
-          executionTime,
-          memoryUsage: peakMemory
-        });
-      });
-
-      child.on('error', (err) => {
-        clearInterval(memInterval);
-        try { pidusage.clear(); } catch (e) {}
-        clearTimeout(timer);
-        const executionTime = Date.now() - startTime;
-        try { fs.unlinkSync(filePath); } catch (e) {  }
-        try { fs.unlinkSync(outPath); } catch (e) {  }
-        resolve({
-          stdout: '',
-          stderr: err.message,
-          exitCode: 1,
-          executionTime,
-          memoryUsage: 0
-        });
-      });
-    });
-  } catch (err) {
-    try { fs.unlinkSync(filePath); } catch (e) {  }
-    try { fs.unlinkSync(outPath); } catch (e) {  }
-    return {
-      stdout: '',
-      stderr: err.message,
-      exitCode: 1,
-      executionTime: 0
-    };
+  if (typeof language !== 'string' || !Object.hasOwn(LANGUAGE_CONFIG, language)) {
+    return 'Unsupported execution language.';
+  }
+  if (typeof stdin !== 'string' || Buffer.byteLength(stdin) > 65536) {
+    return 'Standard input must be at most 64 KiB.';
   }
 }
 
-module.exports = { executeCode, LANGUAGE_CONFIG };
+// Only materialize server-side file records into a fresh, private directory.
+// Database paths use a single leading slash, including on Windows.
+function workspacePath(directory, filename) {
+  const parts = filename.replace(/^\//, '').split('/');
+  if (parts.some(part => !part || /[\\:\x00-\x1f]|[. ]$/.test(part)
+      || /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) {
+    throw new Error('Invalid project file path.');
+  }
+  return path.join(directory, ...parts);
+}
+
+function workspace(files = []) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codecollab-'));
+  const cleanup = () => fs.rm(cwd, { recursive: true, force: true, maxRetries: 3 }, err => {
+    if (err) console.warn('[EXECUTE] Temporary workspace cleanup failed:', err.code);
+  });
+  try {
+    for (const file of files) {
+      const target = workspacePath(cwd, file.path);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, file.content ?? '', { flag: 'wx' });
+    }
+    const env = { HOME: cwd, USERPROFILE: cwd, TMPDIR: cwd, TEMP: cwd, TMP: cwd, TERM: 'xterm-256color' };
+    for (const key of ['PATH', 'PATHEXT', 'SystemRoot', 'WINDIR', 'LANG']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    return { options: { cwd, env, windowsHide: true }, cleanup };
+  } catch (error) {
+    cleanup();
+    throw error;
+  }
+}
+
+// REST ends stdin immediately. Socket clients can send input during compilation.
+function startExecution(language, code, emit, stdin) {
+  const started = Date.now();
+  let child, timer, metrics, work;
+  let peakMemory = 0;
+  let finished = false;
+  let compiling = false;
+  let bytes = 0;
+  let pending = stdin ?? '';
+
+  function finish(exitCode, error) {
+    if (finished) return;
+    finished = true;
+    clearTimeout(timer);
+    clearInterval(metrics);
+    if (child?.pid && child.exitCode == null && !child.killed) child.kill('SIGKILL');
+    work?.cleanup();
+    if (error) emit({ type: 'stderr', data: error });
+    emit({ type: 'exit', exitCode, executionTime: Date.now() - started, memoryUsage: peakMemory });
+  }
+
+  function launch(cmd, args, build) {
+    compiling = build;
+    child = spawn(cmd, args, work.options);
+    const limit = build || stdin !== undefined ? 10 : 120;
+    timer = setTimeout(() => finish(124, 'Execution timed out (' + limit + 's limit).'), limit * 1000);
+    for (const type of ['stdout', 'stderr']) {
+      child[type].setEncoding('utf8').on('data', data => {
+        if (finished) return;
+        bytes += Buffer.byteLength(data);
+        if (bytes > MAX_OUTPUT) return finish(1, 'Output exceeded 64 KiB.');
+        emit({ type, data });
+      });
+    }
+    child.on('error', err => finish(1, err.code === 'ENOENT' ? 'Runtime unavailable: ' + cmd : err.message));
+    // A process may stop reading input before its last write completes.
+    child.stdin.on('error', () => {});
+    child.on('close', exitCode => {
+      if (finished) return;
+      clearTimeout(timer);
+      if (build && exitCode === 0) {
+        try {
+          launch(binary, [], false);
+        } catch (error) {
+          finish(1, error.message);
+        }
+      } else {
+        finish(exitCode ?? 1);
+      }
+    });
+    if (build) return child.stdin.end();
+
+    if (stdin !== undefined) child.stdin.end(pending);
+    else if (pending) child.stdin.write(pending);
+    if (child.pid) {
+      metrics = setInterval(async () => {
+        try {
+          peakMemory = Math.max(peakMemory, (await pidusage(child.pid)).memory);
+        } catch {
+          // Processes can exit between samples.
+        }
+      }, 250);
+    }
+  }
+
+  let binary;
+  try {
+    const error = localExecutionEnabled() ? executionError({ language, code, stdin }) : DISABLED_MESSAGE;
+    if (error) return finish(1, error);
+    const { cmd, compiler, ext, args = [] } = LANGUAGE_CONFIG[language];
+    const filename = 'main.' + ext;
+    work = workspace([{ path: filename, content: code }]);
+    if (compiler) {
+      binary = path.join(work.options.cwd, IS_WINDOWS ? 'main.exe' : 'main.out');
+      launch(compiler, [...args, filename, '-o', binary], true);
+    } else {
+      launch(cmd, [...args, filename], false);
+    }
+  } catch (error) {
+    finish(1, error.message);
+  }
+
+  return {
+    input(text) {
+      if (finished || typeof text !== 'string' || text.length > 65536) return;
+      if (compiling) {
+        if (pending.length + text.length <= 65536) pending += text + '\n';
+      } else if (child.stdin.writable) {
+        child.stdin.write(text + '\n');
+      }
+    },
+    stop: () => finish(130),
+  };
+}
+
+function executeCode(language, code, stdin = '') {
+  return new Promise(resolve => {
+    let stdout = '', stderr = '';
+    startExecution(language, code, ({ type, data, ...stats }) => {
+      if (type === 'stdout') stdout += data;
+      if (type === 'stderr') stderr += data;
+      if (type === 'exit') resolve({ stdout, stderr, ...stats });
+    }, stdin);
+  });
+}
+
+function startShell(files, output) {
+  if (!localExecutionEnabled()) throw new Error(DISABLED_MESSAGE);
+  const work = workspace(files);
+  let child;
+  try {
+    child = IS_WINDOWS
+      ? spawn('powershell.exe', ['-NoLogo', '-NoProfile'], work.options)
+      : spawn('bash', ['--noprofile', '--norc'], work.options);
+  } catch (error) {
+    work.cleanup();
+    throw error;
+  }
+
+  let stopped = false;
+  let bytes = 0;
+  const timer = setTimeout(() => stop('Shell session expired.'), 30 * 60 * 1000);
+  function stop(message) {
+    if (stopped) return;
+    stopped = true;
+    clearTimeout(timer);
+    if (child.pid && child.exitCode == null) child.kill('SIGKILL');
+    work.cleanup();
+    if (message) output('\r\n' + message + '\r\n');
+  }
+  for (const stream of [child.stdout, child.stderr]) {
+    stream.setEncoding('utf8').on('data', data => {
+      if (stopped) return;
+      bytes += Buffer.byteLength(data);
+      if (bytes > 1024 * 1024) return stop('Shell output exceeded 1 MiB.');
+      output(data);
+    });
+  }
+  child.stdin.on('error', () => {});
+  child.on('error', () => stop('Could not start the local shell.'));
+  child.on('close', code => stop('Shell exited with code ' + code + '.'));
+  return {
+    stop,
+    input(text) {
+      if (!stopped && typeof text === 'string' && text.length <= 65536 && child.stdin.writable) {
+        child.stdin.write(text);
+      }
+    },
+  };
+}
+
+module.exports = {
+  canExecute, localExecutionEnabled, DISABLED_MESSAGE,
+  executionError, executeCode, startExecution, startShell, workspacePath,
+};

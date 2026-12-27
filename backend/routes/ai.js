@@ -1,151 +1,55 @@
 const express = require('express');
+const { z } = require('zod');
 const { verifyToken } = require('../middleware/auth');
 const { aiLimiter } = require('../middleware/rateLimiter');
+const { route, memberProject, text } = require('../middleware/workspace');
 const { askGemini, PROMPTS } = require('../services/gemini');
 const { queryWithContext } = require('../services/rag');
 
 const router = express.Router();
+router.use(verifyToken, aiLimiter);
 
-
-router.post('/ask', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { question, projectId } = req.body;
-    if (!question) return res.status(400).json({ error: 'Question is required.' });
-
-    let answer;
-    if (projectId) {
-      answer = await queryWithContext(question, projectId);
-    } else {
-      answer = await askGemini(question);
-    }
-
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Ask error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
+async function answerRequest(res, generate) {
+  if (!process.env.GEMINI_API_KEY?.trim()) {
+    return res.status(503).json({ error: 'AI is unavailable. Set GEMINI_API_KEY on the server to enable it.' });
   }
+  try {
+    res.json({ answer: await generate() });
+  } catch {
+    // Provider errors can include user source code or other sensitive details.
+    res.status(502).json({ error: 'The AI service could not complete this request. Try again later.' });
+  }
+}
+
+router.post('/ask', route(async (req, res) => {
+  const question = text(100000).parse(req.body?.question);
+  const projectId = req.body.projectId;
+  if (projectId != null) await memberProject(projectId, req.user.id);
+  await answerRequest(res, () => projectId ? queryWithContext(question, projectId) : askGemini(question));
+}));
+
+const actions = {
+  explain: PROMPTS.explain,
+  debug: (code, language, error) => PROMPTS.debug(code, error, language),
+  'generate-tests': PROMPTS.generateTests,
+  optimize: PROMPTS.optimize,
+  refactor: PROMPTS.refactor,
+  review: PROMPTS.review,
+  document: PROMPTS.document,
+  flowchart: PROMPTS.flowchart,
+};
+
+const codeRequest = z.object({
+  code: z.string().max(250000).refine(code => code.trim().length > 0, 'Code is required.'),
+  language: z.string().max(50).optional(),
+  error: z.string().max(100000).optional(),
 });
 
-
-router.post('/explain', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    console.log('[AI] Explain - code:', code ? (code.length + ' chars') : 'empty', 'language:', language);
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.explain(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Explain error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/debug', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, error, language } = req.body;
-    console.log('[AI] Debug - code:', code ? (code.length + ' chars') : 'empty', 'error:', error, 'language:', language);
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.debug(code, error, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Debug error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/generate-tests', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.generateTests(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Generate tests error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/optimize', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.optimize(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Optimize error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/refactor', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.refactor(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Refactor error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/review', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.review(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Review error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/document', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.document(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Document error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
-
-
-router.post('/flowchart', verifyToken, aiLimiter, async (req, res) => {
-  try {
-    const { code, language } = req.body;
-    if (!code) return res.status(400).json({ error: 'Code is required.' });
-
-    const prompt = PROMPTS.flowchart(code, language);
-    const answer = await askGemini(prompt);
-    res.json({ answer });
-  } catch (err) {
-    console.error('[AI] Flowchart error:', err.message);
-    res.status(500).json({ error: 'AI request failed.' });
-  }
-});
+for (const [action, prompt] of Object.entries(actions)) {
+  router.post(`/${action}`, route(async (req, res) => {
+    const { code, language, error } = codeRequest.parse(req.body);
+    await answerRequest(res, () => askGemini(prompt(code, language, error)));
+  }));
+}
 
 module.exports = router;

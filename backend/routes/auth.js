@@ -138,10 +138,10 @@ router.get('/me', verifyToken, async (req, res) => {
 router.get('/search', verifyToken, async (req, res) => {
   try {
     const { q } = req.query;
-    if (!q || q.length < 2) {
+    if (typeof q !== 'string' || q.trim().length < 2 || q.length > 255 || q.includes('\0')) {
       return res.json({ users: [] });
     }
-    const users = await User.search(q);
+    const users = await User.search(q.trim());
     res.json({ users });
   } catch (err) {
     res.status(500).json({ error: 'Search failed.' });

@@ -1,106 +1,69 @@
 const express = require('express');
+const { z } = require('zod');
 const Project = require('../models/Project');
+const User = require('../models/User');
 const { verifyToken } = require('../middleware/auth');
+const { memberProject, ownedProject, route, text, uuid } = require('../middleware/workspace');
 
 const router = express.Router();
+router.use(verifyToken);
 
-
-router.post('/', verifyToken, async (req, res) => {
-  try {
-    const { name, description, language } = req.body;
-    if (!name) return res.status(400).json({ error: 'Project name is required.' });
-
-    const project = await Project.create(name, description, req.user.id, language);
-    res.status(201).json({ project });
-  } catch (err) {
-    console.error('[PROJECTS] Create error:', err.message);
-    res.status(500).json({ error: 'Failed to create project.' });
-  }
+const projectSchema = z.strictObject({
+  name: text(100),
+  description: z.string().max(2000).refine(s => !s.includes('\0')).optional(),
+  language: text(30).optional(),
 });
 
+router.post('/', route(async (req, res) => {
+  const { name, description, language } = projectSchema.parse(req.body);
+  const project = await Project.create(name, description, req.user.id, language);
+  res.status(201).json({ project });
+}));
 
-router.get('/', verifyToken, async (req, res) => {
-  try {
-    const projects = await Project.findByUser(req.user.id);
-    res.json({ projects });
-  } catch (err) {
-    console.error('[PROJECTS] List error:', err.message);
-    res.status(500).json({ error: 'Failed to list projects.' });
-  }
-});
+router.get('/', route(async (req, res) => {
+  res.json({ projects: await Project.findByUser(req.user.id) });
+}));
 
+router.get('/:id', route(async (req, res) => {
+  const id = await memberProject(req.params.id, req.user.id);
+  const project = await Project.findById(id);
+  res.json({ project, members: await Project.getMembers(id) });
+}));
 
-router.get('/:id', verifyToken, async (req, res) => {
-  try {
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ error: 'Project not found.' });
+router.put('/:id', route(async (req, res) => {
+  const { id } = await ownedProject(req.params.id, req.user.id);
+  const fields = projectSchema.partial().parse(req.body);
+  if (!Object.keys(fields).length) return res.status(400).json({ error: 'No project changes supplied.' });
+  res.json({ project: await Project.update(id, fields) });
+}));
 
-    const isMember = await Project.isMember(req.params.id, req.user.id);
-    if (!isMember) return res.status(403).json({ error: 'Access denied.' });
+router.delete('/:id', route(async (req, res) => {
+  const { id } = await ownedProject(req.params.id, req.user.id);
+  await Project.delete(id);
+  req.app.get('io')?.in(`project:${id}`).disconnectSockets(true);
+  res.json({ message: 'Project deleted.' });
+}));
 
-    const members = await Project.getMembers(req.params.id);
-    res.json({ project, members });
-  } catch (err) {
-    console.error('[PROJECTS] Get error:', err.message);
-    res.status(500).json({ error: 'Failed to get project.' });
-  }
-});
+router.post('/:id/members', route(async (req, res) => {
+  const { id } = await ownedProject(req.params.id, req.user.id);
+  const { userId } = z.strictObject({ userId: uuid, role: z.literal('editor').optional() }).parse(req.body);
+  if (!await User.findById(userId)) return res.status(404).json({ error: 'User not found.' });
+  await Project.addMember(id, userId);
+  res.json({ members: await Project.getMembers(id) });
+}));
 
+router.delete('/:id/members/:userId', route(async (req, res) => {
+  const { id } = await ownedProject(req.params.id, req.user.id);
+  const userId = uuid.parse(req.params.userId);
+  if (req.user.id === userId) return res.status(400).json({ error: 'Cannot remove the project owner.' });
+  if (!await Project.removeMember(id, userId)) return res.status(404).json({ error: 'Member not found.' });
+  req.app.get('io')?.in(`project:${id}:user:${userId}`).disconnectSockets(true);
+  res.json({ members: await Project.getMembers(id) });
+}));
 
-router.put('/:id', verifyToken, async (req, res) => {
-  try {
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ error: 'Project not found.' });
-    if (project.owner_id !== req.user.id) return res.status(403).json({ error: 'Only owner can update.' });
-
-    const updated = await Project.update(req.params.id, req.body);
-    res.json({ project: updated });
-  } catch (err) {
-    console.error('[PROJECTS] Update error:', err.message);
-    res.status(500).json({ error: 'Failed to update project.' });
-  }
-});
-
-
-router.delete('/:id', verifyToken, async (req, res) => {
-  try {
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ error: 'Project not found.' });
-    if (project.owner_id !== req.user.id) return res.status(403).json({ error: 'Only owner can delete.' });
-
-    await Project.delete(req.params.id);
-    res.json({ message: 'Project deleted.' });
-  } catch (err) {
-    console.error('[PROJECTS] Delete error:', err.message);
-    res.status(500).json({ error: 'Failed to delete project.' });
-  }
-});
-
-
-router.post('/:id/members', verifyToken, async (req, res) => {
-  try {
-    const { userId, role } = req.body;
-    const project = await Project.findById(req.params.id);
-    if (!project) return res.status(404).json({ error: 'Project not found.' });
-    if (project.owner_id !== req.user.id) return res.status(403).json({ error: 'Only owner can add members.' });
-
-    await Project.addMember(req.params.id, userId, role);
-    const members = await Project.getMembers(req.params.id);
-    res.json({ members });
-  } catch (err) {
-    console.error('[PROJECTS] Add member error:', err.message);
-    res.status(500).json({ error: 'Failed to add member.' });
-  }
-});
-
-
-router.get('/:id/members', verifyToken, async (req, res) => {
-  try {
-    const members = await Project.getMembers(req.params.id);
-    res.json({ members });
-  } catch (err) {
-    res.status(500).json({ error: 'Failed to get members.' });
-  }
-});
+router.get('/:id/members', route(async (req, res) => {
+  const id = await memberProject(req.params.id, req.user.id);
+  res.json({ members: await Project.getMembers(id) });
+}));
 
 module.exports = router;

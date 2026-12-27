@@ -12,7 +12,7 @@ const Room = {
 
   async findById(id) {
     const result = await pool.query(
-      `SELECT r.*, p.name as project_name, u.username as creator_name
+      `SELECT r.*, p.name as project_name, p.owner_id, u.username as creator_name
        FROM rooms r
        JOIN projects p ON r.project_id = p.id
        JOIN users u ON r.created_by = u.id

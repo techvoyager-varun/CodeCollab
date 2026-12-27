@@ -1,11 +1,8 @@
-const { pool } = require('../config/database');
+const { pool, transaction } = require('../config/database');
 
 const Project = {
   async create(name, description, ownerId, language) {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
-
+    return transaction(async client => {
       const result = await client.query(
         `INSERT INTO projects (name, description, owner_id, language) 
          VALUES ($1, $2, $3, $4) RETURNING *`,
@@ -20,14 +17,12 @@ const Project = {
         [project.id, ownerId]
       );
 
-      await client.query('COMMIT');
+      await client.query(
+        "INSERT INTO rooms (project_id, name, created_by) VALUES ($1, 'Main', $2)",
+        [project.id, ownerId]
+      );
       return project;
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+    });
   },
 
   async findByUser(userId) {
@@ -57,20 +52,10 @@ const Project = {
   },
 
   async update(id, fields) {
-    const sets = [];
-    const values = [];
-    let idx = 1;
-
-    for (const [key, val] of Object.entries(fields)) {
-      sets.push(`${key} = $${idx}`);
-      values.push(val);
-      idx++;
-    }
-
-    values.push(id);
     const result = await pool.query(
-      `UPDATE projects SET ${sets.join(', ')} WHERE id = $${idx} RETURNING *`,
-      values
+      `UPDATE projects SET name = COALESCE($2, name), description = COALESCE($3, description),
+         language = COALESCE($4, language) WHERE id = $1 RETURNING *`,
+      [id, fields.name, fields.description, fields.language]
     );
     return result.rows[0];
   },
@@ -79,24 +64,45 @@ const Project = {
     await pool.query('DELETE FROM projects WHERE id = $1', [id]);
   },
 
-  async addMember(projectId, userId, role = 'editor') {
-    await pool.query(
+  async addMember(projectId, userId, client = pool) {
+    await client.query(
       `INSERT INTO project_members (project_id, user_id, role) 
-       VALUES ($1, $2, $3) ON CONFLICT DO NOTHING`,
-      [projectId, userId, role]
-    );
-  },
-
-  async removeMember(projectId, userId) {
-    await pool.query(
-      'DELETE FROM project_members WHERE project_id = $1 AND user_id = $2',
+       VALUES ($1, $2, 'editor') ON CONFLICT DO NOTHING`,
       [projectId, userId]
     );
   },
 
+  // Serialize link redemption and revocation on the same project row.
+  async redeemInvite(roomId, userId, version) {
+    return transaction(async client => {
+      const { rows } = await client.query(
+        `SELECT p.id FROM projects p JOIN rooms r ON r.project_id = p.id
+         WHERE r.id = $1 AND p.invite_version = $2 FOR UPDATE OF p`,
+        [roomId, version]
+      );
+      if (!rows.length) return false;
+      await Project.addMember(rows[0].id, userId, client);
+      return true;
+    });
+  },
+
+  async removeMember(projectId, userId) {
+    return transaction(async client => {
+      await client.query('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
+      const result = await client.query(
+        "DELETE FROM project_members WHERE project_id = $1 AND user_id = $2 AND role <> 'owner'",
+        [projectId, userId]
+      );
+      if (result.rowCount) {
+        await client.query('UPDATE projects SET invite_version = invite_version + 1 WHERE id = $1', [projectId]);
+      }
+      return result.rowCount > 0;
+    });
+  },
+
   async getMembers(projectId) {
     const result = await pool.query(
-      `SELECT u.id, u.username, u.email, u.avatar_color, pm.role, pm.joined_at
+      `SELECT u.id, u.username, u.avatar_color, pm.role, pm.joined_at
        FROM project_members pm
        JOIN users u ON pm.user_id = u.id
        WHERE pm.project_id = $1

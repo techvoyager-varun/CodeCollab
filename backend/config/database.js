@@ -1,9 +1,22 @@
 const { Pool } = require('pg');
 
-const pool = new Pool({
-  connectionString: process.env.DATABASE_URL,
-  ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false
-});
+// Respect the connection's sslmode or PGSSLMODE, including local Compose networks.
+const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+
+async function transaction(work) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const result = await work(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
 
 async function connectDB() {
   try {
@@ -18,11 +31,10 @@ async function connectDB() {
 
 async function initTables() {
   try {
-    await pool.query('CREATE EXTENSION IF NOT EXISTS "pgcrypto"');
-    
-    
+    let hasVectors = false;
     try {
       await pool.query('CREATE EXTENSION IF NOT EXISTS "vector"');
+      hasVectors = true;
       console.log('[DB] pgvector extension enabled');
     } catch (e) {
       console.warn('[DB] pgvector not available — AI embeddings will be disabled');
@@ -50,6 +62,8 @@ async function initTables() {
         created_at TIMESTAMP DEFAULT NOW()
       )
     `);
+
+    await pool.query('ALTER TABLE projects ADD COLUMN IF NOT EXISTS invite_version INT NOT NULL DEFAULT 0');
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS project_members (
@@ -121,8 +135,12 @@ async function initTables() {
       )
     `);
 
-    
-    try {
+    await pool.query('CREATE INDEX IF NOT EXISTS files_project_parent_idx ON files (project_id, parent_id)');
+    await pool.query('CREATE INDEX IF NOT EXISTS messages_room_time_idx ON messages (room_id, created_at DESC, id DESC)');
+    await pool.query('CREATE INDEX IF NOT EXISTS versions_file_time_idx ON versions (file_id, created_at DESC)');
+    await pool.query('CREATE INDEX IF NOT EXISTS comments_file_idx ON review_comments (file_id, line_number)');
+
+    if (hasVectors) try {
       await pool.query(`
         CREATE TABLE IF NOT EXISTS embeddings (
           id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -138,7 +156,7 @@ async function initTables() {
         ON embeddings USING hnsw (embedding vector_cosine_ops)
       `);
     } catch (e) {
-      
+      console.warn('[DB] Could not initialize vector index:', e.message);
     }
 
     console.log('[DB] Tables initialized');
@@ -148,4 +166,4 @@ async function initTables() {
   }
 }
 
-module.exports = { pool, connectDB, initTables };
+module.exports = { pool, connectDB, initTables, transaction };

@@ -1,69 +1,68 @@
 const express = require('express');
+const jwt = require('jsonwebtoken');
 const Room = require('../models/Room');
 const Project = require('../models/Project');
 const { verifyToken } = require('../middleware/auth');
+const { memberProject, memberRoom, ownedProject, route, text, uuid } = require('../middleware/workspace');
 
 const router = express.Router();
+router.use(verifyToken);
 
+const inviteAudience = 'codecollab-room-invite';
+const expiresIn = 24 * 60 * 60;
 
-router.post('/', verifyToken, async (req, res) => {
+router.post('/', route(async (req, res) => {
+  const projectId = await memberProject(req.body?.projectId, req.user.id);
+  const name = text(100).parse(req.body?.name);
+  const room = await Room.create(projectId, name, req.user.id);
+  res.status(201).json({ room });
+}));
+
+router.get('/:id', route(async (req, res) => {
+  res.json({ room: await memberRoom(req.params.id, req.user.id) });
+}));
+
+router.get('/project/:projectId', route(async (req, res) => {
+  const projectId = await memberProject(req.params.projectId, req.user.id);
+  res.json({ rooms: await Room.findByProject(projectId) });
+}));
+
+router.post('/:id/invite', route(async (req, res) => {
+  const room = await memberRoom(req.params.id, req.user.id);
+  const project = await ownedProject(room.project_id, req.user.id);
+  const token = jwt.sign(
+    { roomId: room.id, version: project.invite_version },
+    process.env.JWT_SECRET,
+    { audience: inviteAudience, expiresIn }
+  );
+  res.set('Cache-Control', 'no-store').json({ token, expiresIn });
+}));
+
+router.post('/:id/join', route(async (req, res) => {
+  const roomId = uuid.parse(req.params.id);
+  const token = text(2048).parse(req.body?.token);
+  let invitation;
   try {
-    const { projectId, name } = req.body;
-    if (!projectId || !name) {
-      return res.status(400).json({ error: 'Project ID and room name are required.' });
-    }
-
-    const isMember = await Project.isMember(projectId, req.user.id);
-    if (!isMember) return res.status(403).json({ error: 'Access denied.' });
-
-    const room = await Room.create(projectId, name, req.user.id);
-    res.status(201).json({ room });
-  } catch (err) {
-    console.error('[ROOMS] Create error:', err.message);
-    res.status(500).json({ error: 'Failed to create room.' });
+    invitation = jwt.verify(token, process.env.JWT_SECRET, {
+      algorithms: ['HS256'], audience: inviteAudience,
+    });
+  } catch {
+    return res.status(403).json({ error: 'Invalid or expired invitation.' });
   }
-});
-
-
-router.get('/:id', verifyToken, async (req, res) => {
-  try {
-    const room = await Room.findById(req.params.id);
-    if (!room) return res.status(404).json({ error: 'Room not found.' });
-
-    const isMember = await Project.isMember(room.project_id, req.user.id);
-    if (!isMember) return res.status(403).json({ error: 'Access denied.' });
-
-    res.json({ room });
-  } catch (err) {
-    console.error('[ROOMS] Get error:', err.message);
-    res.status(500).json({ error: 'Failed to get room.' });
+  if (invitation.roomId !== roomId || !await Project.redeemInvite(roomId, req.user.id, invitation.version)) {
+    return res.status(403).json({ error: 'Invalid or revoked invitation.' });
   }
-});
+  res.json({ room: await memberRoom(roomId, req.user.id) });
+}));
 
-
-router.get('/project/:projectId', verifyToken, async (req, res) => {
-  try {
-    const rooms = await Room.findByProject(req.params.projectId);
-    res.json({ rooms });
-  } catch (err) {
-    console.error('[ROOMS] List error:', err.message);
-    res.status(500).json({ error: 'Failed to list rooms.' });
+router.delete('/:id', route(async (req, res) => {
+  const room = await memberRoom(req.params.id, req.user.id);
+  if (room.created_by !== req.user.id && room.owner_id !== req.user.id) {
+    return res.status(403).json({ error: 'Only the room creator or project owner can delete this room.' });
   }
-});
-
-
-router.delete('/:id', verifyToken, async (req, res) => {
-  try {
-    const room = await Room.findById(req.params.id);
-    if (!room) return res.status(404).json({ error: 'Room not found.' });
-    if (room.created_by !== req.user.id) return res.status(403).json({ error: 'Only creator can delete.' });
-
-    await Room.delete(req.params.id);
-    res.json({ message: 'Room deleted.' });
-  } catch (err) {
-    console.error('[ROOMS] Delete error:', err.message);
-    res.status(500).json({ error: 'Failed to delete room.' });
-  }
-});
+  await Room.delete(room.id);
+  req.app.get('io')?.in(room.id).disconnectSockets(true);
+  res.json({ message: 'Room deleted.' });
+}));
 
 module.exports = router;
